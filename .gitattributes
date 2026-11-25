@@ -1,0 +1,2 @@
+* text=auto eol=lf
+testdata/v1/store/** -text

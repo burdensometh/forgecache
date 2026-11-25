@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "store": ".forgecache/store",
+  "scratch": ".forgecache/scratch",
+  "jobs": 4,
+  "max_blob_bytes": 134217728,
+  "retention": {
+    "max_actions": 1024,
+    "max_age": "168h",
+    "orphan_grace": "1h"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "toolchain": "forgecache-demo-linux-cc-v1",
+  "actions": [
+    {
+      "id": "compile",
+      "input": "src",
+      "command": ["/bin/sh", "-eu", "-c", "mkdir -p build; /usr/bin/cc -O2 -s -Wl,--build-id=none -o build/hello hello.c"],
+      "outputs": [{"path": "build/hello", "kind": "file"}]
+    },
+    {
+      "id": "package",
+      "input": "src",
+      "depends_on": ["compile"],
+      "command": ["/bin/sh", "-eu", "-c", "mkdir -p dist/empty; cp -p \"$FORGECACHE_DEPS/compile/build/hello\" dist/hello; ./dist/hello > dist/report.txt; printf '%s\\n' \"$RELEASE\" >> dist/report.txt"],
+      "env": {"RELEASE": "fixture-v1"},
+      "outputs": [{"path": "dist", "kind": "directory"}]
+    }
+  ]
+}

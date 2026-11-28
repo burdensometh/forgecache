@@ -13,11 +13,12 @@ import (
 )
 
 type snapshotReceipt struct {
-	Version int                 `json:"version"`
-	Tree    contract.Digest     `json:"tree"`
-	Files   int                 `json:"files"`
-	Bytes   int64               `json:"bytes"`
-	Lease   *retention.RefLease `json:"lease,omitempty"`
+	Version     int                 `json:"version"`
+	Tree        contract.Digest     `json:"tree"`
+	Files       int                 `json:"files"`
+	Bytes       int64               `json:"bytes"`
+	Lease       *retention.RefLease `json:"lease,omitempty"`
+	RenewSecret string              `json:"renew_secret,omitempty"`
 }
 
 func runSnapshot(a app, args []string) error {
@@ -77,11 +78,12 @@ func runSnapshot(a app, args []string) error {
 			return err
 		}
 		if *pin != "" {
-			lease, err := manager.PinTx(tx, *pin, *ttl, []cache.Ref{ref})
+			receiptPin, err := manager.CreatePinTx(tx, *pin, *ttl, []cache.Ref{ref})
 			if err != nil {
 				return err
 			}
-			receipt.Lease = &lease
+			receipt.Lease = &receiptPin.Lease
+			receipt.RenewSecret = receiptPin.RenewSecret
 		}
 		receipt.Tree = ref.Digest
 		receipt.Files = len(tree.Files)

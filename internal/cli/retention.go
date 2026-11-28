@@ -11,7 +11,7 @@ import (
 )
 
 func runPin(a app, args []string) error {
-	flags := a.flags("pin", "Retain roots. Give tree:DIGEST and/or manifest:DIGEST after the flags.")
+	flags := a.flags("pin", "Retain roots with a renewable pin. Give tree:DIGEST and/or manifest:DIGEST after the flags.")
 	id := flags.String("id", "", "durable pin name (required)")
 	ttl := flags.Duration("ttl", 24*time.Hour, "pin lifetime")
 	if err := parse(flags, args, true); err != nil {
@@ -32,7 +32,32 @@ func runPin(a app, args []string) error {
 	if err != nil {
 		return err
 	}
-	lease, err := manager.Pin(a.ctx, *id, *ttl, refs)
+	receipt, err := manager.CreatePin(a.ctx, *id, *ttl, refs)
+	if err != nil {
+		return err
+	}
+	return a.emit(receipt, nil)
+}
+
+func runRenew(a app, args []string) error {
+	flags := a.flags("renew", "Extend an existing renewable pin's expiry using its original credential, keeping the same roots.")
+	id := flags.String("id", "", "durable pin name (required)")
+	secret := flags.String("secret", "", "renewal credential returned when the pin was created (required)")
+	ttl := flags.Duration("ttl", 24*time.Hour, "new pin lifetime measured from now")
+	request := flags.String("request", "", "idempotency key: reuse for retries of one renewal, change for a new renewal (required)")
+	if err := parse(flags, args, false); err != nil {
+		return err
+	}
+	if *id == "" || *secret == "" || *request == "" {
+		return usageErr("-id, -secret and -request are required")
+	}
+	manager, err := a.retention()
+	if err != nil {
+		return err
+	}
+	lease, err := manager.Renew(a.ctx, *id, retention.Renewal{
+		Secret: *secret, TTL: *ttl, Request: *request,
+	})
 	if err != nil {
 		return err
 	}

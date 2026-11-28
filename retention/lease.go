@@ -17,15 +17,27 @@ import (
 	"forgecache/internal/contract"
 )
 
-const MaxLeaseTTL = 365 * 24 * time.Hour
+const (
+	MaxLeaseTTL = 365 * 24 * time.Hour
+	v2Version   = 2
+	// secretBytes is the length of the random renewal credential returned once
+	// when a v2 pin is established. Only its digest is persisted.
+	secretBytes = 32
+)
 
+// RefLease is the durable lease record. The first six fields define the v1
+// contract. Renewal-capable v2 pins append RenewSecretHash, RenewEpoch and
+// RenewNonce; v1 pins and run leases omit them entirely.
 type RefLease struct {
-	Version   int         `json:"version"`
-	ID        string      `json:"id"`
-	Kind      string      `json:"kind"`
-	CreatedNS int64       `json:"created_ns"`
-	ExpiresNS int64       `json:"expires_ns,omitempty"`
-	Roots     []cache.Ref `json:"roots"`
+	Version         int             `json:"version"`
+	ID              string          `json:"id"`
+	Kind            string          `json:"kind"`
+	CreatedNS       int64           `json:"created_ns"`
+	ExpiresNS       int64           `json:"expires_ns,omitempty"`
+	Roots           []cache.Ref     `json:"roots"`
+	RenewSecretHash contract.Digest `json:"renew_secret_hash,omitempty"`
+	RenewEpoch      string          `json:"renew_epoch,omitempty"`
+	RenewNonce      contract.Digest `json:"renew_nonce,omitempty"`
 }
 
 const (
@@ -48,18 +60,32 @@ func (m Manager) now() time.Time {
 }
 
 func (l RefLease) Validate() error {
-	if l.Version != contract.Version || !contract.Identifier(l.ID) || l.CreatedNS <= 0 ||
+	if l.Version != contract.Version && l.Version != v2Version {
+		return fmt.Errorf("unsupported lease version %d", l.Version)
+	}
+	if !contract.Identifier(l.ID) || l.CreatedNS <= 0 ||
 		l.Roots == nil || len(l.Roots) > 4*contract.MaxEntries {
-		return fmt.Errorf("invalid v1 lease")
+		return fmt.Errorf("invalid lease")
 	}
 	switch l.Kind {
 	case pinKind:
 		if strings.HasPrefix(l.ID, runPrefix) || l.ExpiresNS <= l.CreatedNS || len(l.Roots) == 0 {
 			return fmt.Errorf("invalid durable pin")
 		}
+		if l.Version == v2Version {
+			if !l.RenewSecretHash.Valid() || !contract.Identifier(l.RenewEpoch) || !l.RenewNonce.Valid() {
+				return fmt.Errorf("invalid renewable v2 pin")
+			}
+		} else if l.RenewSecretHash != "" || l.RenewEpoch != "" || l.RenewNonce != "" {
+			return fmt.Errorf("v1 pin must not carry renewal fields")
+		}
 	case runKind:
 		if !strings.HasPrefix(l.ID, runPrefix) || l.ExpiresNS != 0 {
 			return fmt.Errorf("invalid execution lease")
+		}
+		if l.Version != contract.Version ||
+			l.RenewSecretHash != "" || l.RenewEpoch != "" || l.RenewNonce != "" {
+			return fmt.Errorf("execution leases remain v1 without renewal fields")
 		}
 	default:
 		return fmt.Errorf("unknown lease kind %q", l.Kind)
@@ -73,7 +99,10 @@ func (l RefLease) Validate() error {
 	return nil
 }
 
-func DecodeV1(data []byte) (RefLease, error) {
+// DecodeLease reads a v1 lease or a renewal-capable v2 pin, enforcing the
+// byte-exact canonical encoding and the invariants of whichever version the
+// record claims.
+func DecodeLease(data []byte) (RefLease, error) {
 	var lease RefLease
 	if err := contract.Canonical(data, &lease); err != nil {
 		return RefLease{}, err
@@ -89,7 +118,7 @@ func loadLease(tx *cache.Tx, id string) (RefLease, error) {
 	if err != nil {
 		return RefLease{}, err
 	}
-	lease, err := DecodeV1(data)
+	lease, err := DecodeLease(data)
 	if err == nil && lease.ID != id {
 		err = contract.Corrupt("lease %q contains identity %q", id, lease.ID)
 	}

@@ -19,6 +19,9 @@ store 是本机文件系统目录。元数据采用 Go `encoding/json` 的结构
 - 产物清单包含 `version`、`declarations`、`entries`。声明和条目按路径排序。条目的 `path`、`kind` 后跟按需编码的 `blob`、`size`、`executable`。目录条目允许为空并保留其路径。零长度文件通过 blob 地址和文件种类明确识别。
 - 动作索引包含 `version`、`key`、`action`、`manifest`、`created_ns`、`stdout`、`stderr`。索引只写入已确认成功及完成采集的动作。两路日志分别保存前 65536 个字节和截断标志，内容在 JSON 中以 Base64 表示。
 - 租约包含 `version`、`id`、`kind`、`created_ns`、按需出现的 `expires_ns`、`roots`。根按 `kind:digest` 排序并去重。运行租约通过独立 guard 文件的 flock 判断持有方生存期，持久租约以绝对纳秒时间判定有效期。
+- v1 租约固定使用上述六个字段，`version` 为 1，运行租约和不支持续持的持久 pin 均按此编码；存量 v1 store 中的旧 pin 仍按原规则读取、判定有效期和回收。
+- 可再生持久 pin 使用 `version` 2，仅在 pin 记录上追加三个字段：`renew_secret_hash`、`renew_epoch`、`renew_nonce`。创建 pin 时生成一次随机续持凭据返回给调用方，磁盘只保存绑定 pin 名称的 SHA-256 哈希；`renew_epoch` 标识当前 pin 化身，`renew_nonce` 记录最近一次已确认续持的请求摘要。运行租约保持 v1，不得携带这些字段。
+- 续持必须出示与 `renew_secret_hash` 匹配的原凭据，且只作用于仍有效的同名 v2 pin；记录的 `roots` 原样保留，仅把 `expires_ns` 改为当前时间加新 TTL，并将 `renew_nonce` 更新为本次请求的摘要。同一请求键的重试在 `renew_nonce` 已匹配时直接返回已提交记录而不再改写，因此一次续持重试只能生效一次。pin 过期后允许用同名重建，重建会生成新的 epoch、凭据和 nonce，旧凭据与旧请求对新化身一律失效。续持确认后的新到期时间是回收判定的唯一依据，跨进程重新打开 store 同样按新到期保护其引用闭包。
 
 ## 发布和回收顺序
 

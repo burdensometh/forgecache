@@ -23,6 +23,7 @@ Commands:
   inspect   Read and verify an action, tree or manifest
   restore   Materialize a cached action or an input tree
   pin       Retain one or more tree or manifest roots until expiry
+  renew     Extend a renewable pin while keeping its original roots
   unpin     Remove a durable pin
   leases    List durable and execution leases
   collect   Reconcile retention policy and reclaim unreferenced objects
@@ -47,6 +48,7 @@ var commands = map[string]handler{
 	"inspect":  runInspect,
 	"restore":  runRestore,
 	"pin":      runPin,
+	"renew":    runRenew,
 	"unpin":    runUnpin,
 	"leases":   runLeases,
 	"collect":  runCollect,

@@ -33,7 +33,8 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 | `bind -plan P -id ID -tree HASH` | 显示已记录输入下的规范动作与动作键，可重复传 `-dependency ID=HASH` |
 | `inspect -action HASH -deep` | 检查动作闭包与内容摘要，也可用 `-tree` 或 `-manifest` |
 | `restore -action HASH -out D` | 从已缓存动作恢复产物，也可恢复指定树或清单 |
-| `pin -id ID -ttl 24h tree:HASH` | 为树或清单建立到期的持久保留 |
+| `pin -id ID -ttl 24h tree:HASH` | 为树或清单建立到期的可再生持久保留，回执中一次性返回续持凭据 |
+| `renew -id ID -secret S -request R -ttl 24h` | 凭原续持凭据延长同名 pin，保留原根；相同 `-request` 的重试只生效一次 |
 | `unpin -id ID` 和 `leases` | 释放持久保留，或查看运行与持久租约 |
 | `collect -dry-run` 和 `collect` | 预览或应用保留策略，报告移除对象和已应用的步骤 |
 | `audit -deep -refs` | 核对索引、租约和对象，按需列出每个对象的已观察所有者 |
@@ -42,6 +43,8 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 `run` 可省略 `-out`，只执行或复用动作并存储回执中的内容标识。传入 `-out` 时，其父目录必须存在，目标目录必须尚未创建。完整计划成功后，工具先将结果写入同一父目录下的临时目录，再一次性发布。已成功的独立动作可以在某条分支失败后保留缓存记录。失败动作的后继标为 `blocked`，整个计划的交付保持未发布。
 
 保留策略的 `max_actions` 取 -1 时保留所有通过其他条件的动作，取 0 时允许淘汰所有动作索引。`max_age` 取 `0s` 时关闭年龄淘汰，`orphan_grace` 取 `0s` 时允许立即回收失去引用的对象。运行租约、未过期持久保留和幸存动作的所有对象闭包共同作为回收根。持久 pin 保留对象引用。索引是否保留由动作保留策略决定。
+
+`pin` 创建 v2 可再生 pin：续持凭据只在创建回执中出现一次，store 内仅保存其与 pin 名称绑定的摘要。`renew` 必须出示该凭据才能延长仍有效的同名 pin，且不会更改受保护的根集合；凭据不匹配、v1 旧 pin 或已过期 pin 都会被拒绝。每次续持需要调用方提供请求键，重发同一请求键返回同一份已提交记录，避免重试把续持应用多次。pin 过期后可用同名重建为全新化身（新凭据、新 epoch），旧凭据和旧请求无法影响新 pin。无论由哪个进程执行回收，都按最近一次确认续持的到期时间保护引用；不携带续持字段的 v1 pin 与运行租约继续按原规则读取和回收。
 
 ## 动作与执行边界
 
@@ -62,6 +65,6 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 | `runner/` | `Engine.Run`、`schedule`、`LinuxProcess.Run` 生成进程与动作回执 |
 | `outputs/` | `Collect` 校验产物，`Materialize` 按清单重建字节与执行位 |
 | `cache/` | `Store.View`、`Store.Update`、`Tx.Publish`、`Tx.CheckResult` 管理 CAS 和索引 |
-| `retention/` | `Manager.Begin`、`Manager.Pin`、`Manager.Collect`、`Manager.AuditWith` 管理保活和对账 |
+| `retention/` | `Manager.Begin`、`Manager.CreatePin`、`Manager.Renew`、`Manager.Collect`、`Manager.AuditWith` 管理保活、续持和对账 |
 
 [FORMAT.md](FORMAT.md) 描述磁盘格式和发布顺序。[testdata/v1](testdata/v1) 提供从原生执行链得到的存量 store 样本。原生测试使用样本副本验证历史读、零子进程命中、重建及逐字节索引写回。执行器可注入时钟和进程实现，在树签出、进程退出、产物入库、索引发布边界提供错误探针。回收器提供删除前探针，用来中断实际逐项提交并验证重启后的安全重扫。

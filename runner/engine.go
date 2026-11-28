@@ -65,11 +65,12 @@ type ActionReceipt struct {
 }
 
 const (
-	StatusExecuted = "executed"
-	StatusHit      = "hit"
-	StatusFailed   = "failed"
-	StatusBlocked  = "blocked"
-	StatusCanceled = "canceled"
+	StatusExecuted    = "executed"
+	StatusHit         = "hit"
+	StatusFailed      = "failed"
+	StatusBlocked     = "blocked"
+	StatusCanceled    = "canceled"
+	StatusUnavailable = "unavailable"
 )
 
 type Receipt struct {

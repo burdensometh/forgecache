@@ -1,0 +1,47 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+
+	"forgecache/internal/contract"
+	"forgecache/runner"
+	"forgecache/spec"
+)
+
+func runDeliver(a app, args []string) error {
+	flags := a.flags("deliver", "Deliver a plan purely from verified cache records without subprocesses or index writes.")
+	planPath := flags.String("plan", "", "v1 plan JSON file (required)")
+	source := flags.String("source", ".", "base directory for explicitly selected input trees")
+	out := flags.String("out", "", "optional new directory for all action artifacts")
+	jobs := flags.Int("jobs", a.config.Jobs, "number of parallel cache verifications")
+	if err := parse(flags, args, false); err != nil {
+		return err
+	}
+	if *planPath == "" {
+		return usageErr("-plan is required")
+	}
+	if *jobs < 1 || *jobs > 128 {
+		return usageErr("-jobs must be between 1 and 128")
+	}
+	data, err := contract.ReadFile(*planPath, contract.MaxRecord)
+	if err != nil {
+		return fmt.Errorf("read plan: %w", err)
+	}
+	plan, err := spec.DecodePlan(data)
+	if err != nil {
+		return fmt.Errorf("decode plan: %w", err)
+	}
+	if _, err := os.Stat(*source); err != nil {
+		return fmt.Errorf("source: %w", err)
+	}
+	store, err := a.open()
+	if err != nil {
+		return err
+	}
+	engine := runner.Engine{Store: store}
+	receipt, err := engine.Deliver(a.ctx, runner.Request{
+		Plan: plan, Source: *source, Destination: *out, Jobs: *jobs,
+	})
+	return a.emit(receipt, err)
+}

@@ -59,6 +59,11 @@ func (s *Store) Root() string {
 	return s.root
 }
 
+// MaxBlobBytes reports the per-blob capture limit configured for the store.
+func (s *Store) MaxBlobBytes() int64 {
+	return s.maxBlob
+}
+
 func (s *Store) path(parts ...string) string {
 	return filepath.Join(append([]string{s.root}, parts...)...)
 }

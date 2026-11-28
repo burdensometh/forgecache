@@ -18,6 +18,7 @@ const usage = `Usage: forgecache [-config FILE] COMMAND [OPTIONS]
 Commands:
   config    Print the resolved configuration
   run       Execute a v1 plan or reuse verified action results
+  deliver   Reuse approved cache records to deliver a plan read-only
   bind      Resolve a plan action key from stored trees and manifests
   snapshot  Import a v1 input tree, optionally attaching a pin
   inspect   Read and verify an action, tree or manifest
@@ -42,6 +43,7 @@ type handler func(app, []string) error
 var commands = map[string]handler{
 	"config":   runConfig,
 	"run":      runPlan,
+	"deliver":  runDeliver,
 	"bind":     runBind,
 	"snapshot": runSnapshot,
 	"inspect":  runInspect,

@@ -29,6 +29,7 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 | 命令 | 操作 |
 | --- | --- |
 | `run -plan P -source S -out D` | 执行动作图，成功时将每个产物集合发布到 `D/ACTION_ID` |
+| `deliver -plan P -source S -out D` | 只读缓存交付：仅复用已批准记录，零子进程，不写或修复索引 |
 | `snapshot -source S -input PATH -pin ID` | 导入输入树，按需在同一写事务中保留 |
 | `bind -plan P -id ID -tree HASH` | 显示已记录输入下的规范动作与动作键，可重复传 `-dependency ID=HASH` |
 | `inspect -action HASH -deep` | 检查动作闭包与内容摘要，也可用 `-tree` 或 `-manifest` |
@@ -40,6 +41,8 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 | `config` | 显示解析后的配置 |
 
 `run` 可省略 `-out`，只执行或复用动作并存储回执中的内容标识。传入 `-out` 时，其父目录必须存在，目标目录必须尚未创建。完整计划成功后，工具先将结果写入同一父目录下的临时目录，再一次性发布。已成功的独立动作可以在某条分支失败后保留缓存记录。失败动作的后继标为 `blocked`，整个计划的交付保持未发布。
+
+`deliver` 是面向已批准 CI 产物的只读交付模式。它在内存中计算输入树摘要（不向 store 写入树或 blob），按依赖顺序把每个动作绑定到规范键，再对动作索引和完整引用闭包做深度字节校验。整个过程不启动任何子进程，也不写入、修复或删除动作索引与内容对象；回执的 `processes` 恒为 0。所有动作都命中并通过校验时，按原 DAG 把每个动作的完整产物集合经临时目录原子发布到 `D/ACTION_ID`。任一所需记录缺失或内容损坏时，首批不能复用的动作标为 `unavailable`，其传递后继标为 `blocked` 并给出 `blocked_by`，命令以状态 1 失败且目标目录保持不存在。校验先在共享锁下验证闭包，再在排他锁下复核并把引用根绑定到运行租约；该租约持续到全部物化完成，因此读到的结果在交付完成前不会被回收，运行租约本身不属于动作或内容索引。省略 `-out` 时只做整图校验并输出回执。
 
 保留策略的 `max_actions` 取 -1 时保留所有通过其他条件的动作，取 0 时允许淘汰所有动作索引。`max_age` 取 `0s` 时关闭年龄淘汰，`orphan_grace` 取 `0s` 时允许立即回收失去引用的对象。运行租约、未过期持久保留和幸存动作的所有对象闭包共同作为回收根。持久 pin 保留对象引用。索引是否保留由动作保留策略决定。
 
@@ -59,7 +62,7 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 | --- | --- |
 | `spec/` | `Plan.Graph` 校验 DAG，`Bind` 和 `BoundAction.Key` 定义 v1 动作身份 |
 | `inputs/` | `Capture` 与 `Checkout` 管理显式文件树，`Tree.Encode` 与 `DecodeV1` 固定格式 |
-| `runner/` | `Engine.Run`、`schedule`、`LinuxProcess.Run` 生成进程与动作回执 |
+| `runner/` | `Engine.Run`、`Engine.Deliver`、`schedule`、`LinuxProcess.Run` 生成进程与动作回执 |
 | `outputs/` | `Collect` 校验产物，`Materialize` 按清单重建字节与执行位 |
 | `cache/` | `Store.View`、`Store.Update`、`Tx.Publish`、`Tx.CheckResult` 管理 CAS 和索引 |
 | `retention/` | `Manager.Begin`、`Manager.Pin`、`Manager.Collect`、`Manager.AuditWith` 管理保活和对账 |

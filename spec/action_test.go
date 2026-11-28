@@ -52,6 +52,83 @@ func TestActionCanonicalOrderAndRead(t *testing.T) {
 	}
 }
 
+func TestOptionalOutputsBindIntoIdentity(t *testing.T) {
+	input := contract.Sum([]byte("tree"))
+	base := ActionSpec{
+		ID: "one", Input: "src",
+		Command: []string{"/bin/sh", "-eu", "-c", "printf a"},
+		Outputs: []OutputDeclaration{{Path: "report", Kind: OutputFile}},
+	}
+	required, err := Bind(base, "linux-fixture", input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := required.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "optional") {
+		t.Fatalf("required-only v1 action encoding changed: %s", encoded)
+	}
+	base.Outputs = append(base.Outputs, OutputDeclaration{Path: "debug", Kind: OutputFile, Optional: true})
+	optional, err := Bind(base, "linux-fixture", input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requiredKey, err := required.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	optionalKey, err := optional.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requiredKey == optionalKey {
+		t.Fatalf("optional declaration did not change the action key %q", optionalKey)
+	}
+	base.Outputs[1].Optional = false
+	again, err := Bind(base, "linux-fixture", input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	againKey, err := again.Key()
+	if err != nil || againKey == optionalKey {
+		t.Fatalf("explicitly required output kept optional key %q: %v", againKey, err)
+	}
+	read, err := DecodeV1(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Outputs) != 1 || read.Outputs[0].Optional {
+		t.Fatalf("v1 record without the field decoded as optional: %+v", read.Outputs)
+	}
+}
+
+func TestOptionalOutputValidation(t *testing.T) {
+	table := map[string]string{
+		"duplicate":    `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":"o","kind":"file"},{"path":"o","kind":"file","optional":true}]}]}`,
+		"overlap":      `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":"d","kind":"directory"},{"path":"d/f","kind":"file","optional":true}]}]}`,
+		"reserved-dir": `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":".forgecache/o","kind":"file","optional":true}]}]}`,
+		"bad-kind":     `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":"o","kind":"link","optional":true}]}]}`,
+	}
+	for name, input := range table {
+		t.Run(name, func(t *testing.T) {
+			if _, err := DecodePlan([]byte(input)); err == nil {
+				t.Fatal("invalid plan was accepted")
+			}
+		})
+	}
+	const plan = `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":"o","kind":"file","optional":true},{"path":"d","kind":"directory","optional":true}]}]}`
+	parsed, err := DecodePlan([]byte(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := parsed.Actions[0].Outputs
+	if !outputs[0].Optional || !outputs[1].Optional {
+		t.Fatalf("optional declarations did not decode: %+v", outputs)
+	}
+}
+
 func TestPlanValidation(t *testing.T) {
 	table := map[string]string{
 		"duplicate-field": `{"version":1,"version":1,"toolchain":"x","actions":[]}`,

@@ -23,6 +23,10 @@ type Manifest struct {
 	Version      int                      `json:"version"`
 	Declarations []spec.OutputDeclaration `json:"declarations"`
 	Entries      []Entry                  `json:"entries"`
+	// Missing lists declared optional outputs that were absent when the
+	// result was collected. It stays distinct from zero-length file entries
+	// and is omitted entirely when every optional output was produced.
+	Missing []string `json:"missing,omitempty"`
 }
 
 func (m Manifest) Validate() error {
@@ -32,12 +36,26 @@ func (m Manifest) Validate() error {
 	if err := spec.ValidateOutputs(m.Declarations); err != nil {
 		return err
 	}
-	declared := make(map[string]string, len(m.Declarations))
+	declared := make(map[string]spec.OutputDeclaration, len(m.Declarations))
 	for i, decl := range m.Declarations {
 		if i > 0 && m.Declarations[i-1].Path >= decl.Path {
 			return fmt.Errorf("declarations must be ordered by path")
 		}
-		declared[decl.Path] = decl.Kind
+		declared[decl.Path] = decl
+	}
+	absent := make(map[string]bool, len(m.Missing))
+	for i, name := range m.Missing {
+		if i > 0 && m.Missing[i-1] >= name {
+			return fmt.Errorf("missing outputs must be ordered and unique: %q", name)
+		}
+		decl, exists := declared[name]
+		if !exists {
+			return fmt.Errorf("missing output %q is not declared", name)
+		}
+		if !decl.Optional {
+			return fmt.Errorf("required output %q cannot be missing", name)
+		}
+		absent[name] = true
 	}
 	parents := make(map[string]bool, len(m.Entries))
 	found := 0
@@ -60,9 +78,12 @@ func (m Manifest) Validate() error {
 		default:
 			return fmt.Errorf("invalid entry kind %q", entry.Kind)
 		}
-		if kind, exists := declared[entry.Path]; exists {
-			if kind != entry.Kind {
+		if decl, exists := declared[entry.Path]; exists {
+			if decl.Kind != entry.Kind {
 				return fmt.Errorf("declaration kind mismatch at %q", entry.Path)
+			}
+			if absent[entry.Path] {
+				return fmt.Errorf("output %q is both stored and missing", entry.Path)
 			}
 			found++
 		} else {
@@ -71,7 +92,7 @@ func (m Manifest) Validate() error {
 				if !parents[ancestor] {
 					return fmt.Errorf("undeclared or missing parent %q for %q", ancestor, entry.Path)
 				}
-				if declared[ancestor] == spec.OutputDirectory {
+				if declared[ancestor].Kind == spec.OutputDirectory {
 					contained = true
 					break
 				}
@@ -84,7 +105,7 @@ func (m Manifest) Validate() error {
 			parents[entry.Path] = true
 		}
 	}
-	if found != len(declared) {
+	if found+len(absent) != len(declared) {
 		return fmt.Errorf("missing required output")
 	}
 	return nil
@@ -129,4 +150,5 @@ func (m *Manifest) sort() {
 		return m.Declarations[i].Path < m.Declarations[j].Path
 	})
 	sort.Slice(m.Entries, func(i, j int) bool { return m.Entries[i].Path < m.Entries[j].Path })
+	sort.Strings(m.Missing)
 }

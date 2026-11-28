@@ -56,12 +56,16 @@ type ActionReceipt struct {
 	Key          spec.ActionKey  `json:"key,omitempty"`
 	Tree         spec.TreeDigest `json:"tree,omitempty"`
 	Manifest     contract.Digest `json:"manifest,omitempty"`
-	Process      *ProcessResult  `json:"process,omitempty"`
-	Stdout       *cache.Log      `json:"cached_stdout,omitempty"`
-	Stderr       *cache.Log      `json:"cached_stderr,omitempty"`
-	Stage        string          `json:"stage,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	BlockedBy    []string        `json:"blocked_by,omitempty"`
+	// Missing lists optional outputs absent from the stored result, on both
+	// cold executions and cache hits. Absent paths stay distinct from
+	// zero-length files, which appear only in the manifest entries.
+	Missing   []string       `json:"missing,omitempty"`
+	Process   *ProcessResult `json:"process,omitempty"`
+	Stdout    *cache.Log     `json:"cached_stdout,omitempty"`
+	Stderr    *cache.Log     `json:"cached_stderr,omitempty"`
+	Stage     string         `json:"stage,omitempty"`
+	Error     string         `json:"error,omitempty"`
+	BlockedBy []string       `json:"blocked_by,omitempty"`
 }
 
 const (

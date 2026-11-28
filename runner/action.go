@@ -40,6 +40,7 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 		}
 		if r.Lookup == "hit" {
 			r.Manifest = record.Manifest
+			r.Missing = missingOutputs(manifest)
 			r.Stdout, r.Stderr = &record.Stdout, &record.Stderr
 			result.artifact = artifact{digest: record.Manifest, manifest: manifest}
 			r.Status = StatusHit
@@ -50,6 +51,7 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 			return err
 		}
 		r.Manifest = value.digest
+		r.Missing = missingOutputs(value.manifest)
 		result.artifact = value
 		r.Status = StatusExecuted
 		return nil
@@ -66,6 +68,13 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 		}
 	}
 	return result
+}
+
+func missingOutputs(manifest outputs.Manifest) []string {
+	if len(manifest.Missing) == 0 {
+		return nil
+	}
+	return append([]string{}, manifest.Missing...)
 }
 
 func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *retention.Guard) (cache.CacheRecord, outputs.Manifest, error) {

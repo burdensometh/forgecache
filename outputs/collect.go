@@ -2,6 +2,7 @@ package outputs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -25,13 +26,21 @@ func Collect(ctx context.Context, root *os.Root, declarations []spec.OutputDecla
 		if err := ctx.Err(); err != nil {
 			return Manifest{}, err
 		}
+		label := "required"
+		if decl.Optional {
+			label = "optional"
+		}
 		info, err := contract.Inspect(root, decl.Path)
 		if err != nil {
-			return Manifest{}, fmt.Errorf("required output %q: %w", decl.Path, err)
+			if decl.Optional && errors.Is(err, fs.ErrNotExist) {
+				manifest.Missing = append(manifest.Missing, decl.Path)
+				continue
+			}
+			return Manifest{}, fmt.Errorf("%s output %q: %w", label, decl.Path, err)
 		}
 		if decl.Kind == spec.OutputFile {
 			if !info.Mode().IsRegular() {
-				return Manifest{}, fmt.Errorf("required file output %q has the wrong type", decl.Path)
+				return Manifest{}, fmt.Errorf("%s file output %q has the wrong type", label, decl.Path)
 			}
 			if err := manifest.add(ctx, root, decl.Path, info, store); err != nil {
 				return Manifest{}, err
@@ -39,7 +48,7 @@ func Collect(ctx context.Context, root *os.Root, declarations []spec.OutputDecla
 			continue
 		}
 		if !info.IsDir() {
-			return Manifest{}, fmt.Errorf("required directory output %q has the wrong type", decl.Path)
+			return Manifest{}, fmt.Errorf("%s directory output %q has the wrong type", label, decl.Path)
 		}
 		err = fs.WalkDir(root.FS(), decl.Path, func(name string, _ fs.DirEntry, walkErr error) error {
 			if walkErr != nil {

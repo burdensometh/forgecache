@@ -27,6 +27,10 @@ type ActionKey = contract.Digest
 type OutputDeclaration struct {
 	Path string `json:"path"`
 	Kind string `json:"kind"`
+	// Optional declarations may be absent after a successful process. The
+	// zero value keeps every declared output required, so v1 records without
+	// the field keep their original encoding and action keys.
+	Optional bool `json:"optional,omitempty"`
 }
 
 const (

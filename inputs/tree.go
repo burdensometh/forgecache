@@ -14,10 +14,16 @@ type File struct {
 	Path string          `json:"path"`
 	Blob contract.Digest `json:"blob"`
 	Size int64           `json:"size"`
+	// Executable is recorded only when the capturing action opted into input
+	// executable-bit semantics. It is omitted for ordinary files and for every
+	// tree produced by the default v1 capture, so those digests stay unchanged.
+	Executable bool `json:"executable,omitempty"`
 }
 
 // Tree stores portable file names and contents. V1 implies parent directories
-// from file paths and uses a normalized regular-file mode.
+// from file paths. Files default to mode 0644 on checkout; a file captured with
+// executable-bit semantics is restored as 0755. Modification times never enter
+// the record and therefore never change its digest.
 type Tree struct {
 	Version int    `json:"version"`
 	Files   []File `json:"files"`

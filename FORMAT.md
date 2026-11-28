@@ -14,8 +14,8 @@ store 是本机文件系统目录。元数据采用 Go `encoding/json` 的结构
 
 ## 内容记录
 
-- 输入树的 `version` 后跟 `files`。每个条目依次包含 `path`、`blob`、`size`，按路径字节序排序。相同前缀的父目录由文件路径推导。
-- 规范动作的字段顺序为 `version`、`toolchain`、`tree`、`command`、`work_dir`、`env`、`timeout_ms`、`outputs`、`dependencies`。argv 保留原顺序，环境按名称排序，声明按路径排序，依赖按 ID 排序。默认工作目录为 `.`，默认超时为 30000 毫秒。输入声明的目录名和动作自身 ID 属于该次计划。树摘要和直接依赖的 ID、清单摘要进入身份。
+- 输入树的 `version` 后跟 `files`。每个条目依次包含 `path`、`blob`、`size`，按路径字节序排序。条目可选携带 `executable`：仅当动作显式启用输入执行位语义且该位为真时写入 `true`，否则省略。相同前缀的父目录由文件路径推导。修改时间从不编码，因此不进入树摘要。
+- 规范动作的字段顺序为 `version`、`toolchain`、`tree`、`command`、`work_dir`、`env`、`timeout_ms`、`outputs`、`dependencies`，可选末尾字段 `input_exec`。argv 保留原顺序，环境按名称排序，声明按路径排序，依赖按 ID 排序。默认工作目录为 `.`，默认超时为 30000 毫秒。输入声明的目录名和动作自身 ID 属于该次计划。树摘要和直接依赖的 ID、清单摘要进入身份。`input_exec` 仅在启用输入执行位语义时编码为 `true`；缺省时编码与既有 v1 记录逐字节一致，动作键不变。
 - 产物清单包含 `version`、`declarations`、`entries`。声明和条目按路径排序。条目的 `path`、`kind` 后跟按需编码的 `blob`、`size`、`executable`。目录条目允许为空并保留其路径。零长度文件通过 blob 地址和文件种类明确识别。
 - 动作索引包含 `version`、`key`、`action`、`manifest`、`created_ns`、`stdout`、`stderr`。索引只写入已确认成功及完成采集的动作。两路日志分别保存前 65536 个字节和截断标志，内容在 JSON 中以 Base64 表示。
 - 租约包含 `version`、`id`、`kind`、`created_ns`、按需出现的 `expires_ns`、`roots`。根按 `kind:digest` 排序并去重。运行租约通过独立 guard 文件的 flock 判断持有方生存期，持久租约以绝对纳秒时间判定有效期。

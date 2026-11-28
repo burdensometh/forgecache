@@ -13,11 +13,12 @@ import (
 )
 
 type snapshotReceipt struct {
-	Version int                 `json:"version"`
-	Tree    contract.Digest     `json:"tree"`
-	Files   int                 `json:"files"`
-	Bytes   int64               `json:"bytes"`
-	Lease   *retention.RefLease `json:"lease,omitempty"`
+	Version    int                 `json:"version"`
+	Tree       contract.Digest     `json:"tree"`
+	Files      int                 `json:"files"`
+	Bytes      int64               `json:"bytes"`
+	Executable bool                `json:"executable,omitempty"`
+	Lease      *retention.RefLease `json:"lease,omitempty"`
 }
 
 func runSnapshot(a app, args []string) error {
@@ -26,6 +27,7 @@ func runSnapshot(a app, args []string) error {
 	name := flags.String("input", ".", "subdirectory of the source")
 	pin := flags.String("pin", "", "optional durable pin id")
 	ttl := flags.Duration("ttl", 24*time.Hour, "lifetime of the optional pin")
+	executable := flags.Bool("exec", false, "record each input file's executable bit and restore it on checkout")
 	if err := parse(flags, args, false); err != nil {
 		return err
 	}
@@ -65,10 +67,10 @@ func runSnapshot(a app, args []string) error {
 	if !contract.AbsDisjoint(realStore, selected) {
 		return fmt.Errorf("input must be disjoint from the resolved store")
 	}
-	receipt := snapshotReceipt{Version: contract.Version}
+	receipt := snapshotReceipt{Version: contract.Version, Executable: *executable}
 	manager := retention.Manager{Store: store}
 	err = store.Update(a.ctx, func(tx *cache.Tx) error {
-		tree, err := inputs.Capture(a.ctx, root, *name, tx)
+		tree, err := inputs.Capture(a.ctx, root, *name, tx, *executable)
 		if err != nil {
 			return err
 		}

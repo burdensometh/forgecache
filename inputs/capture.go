@@ -12,8 +12,12 @@ import (
 )
 
 // Capture reads files through a rooted handle. The caller owns the source
-// snapshot boundary and must keep the selected directory quiescent.
-func Capture(ctx context.Context, source *os.Root, relative string, store contract.BlobWriter) (Tree, error) {
+// snapshot boundary and must keep the selected directory quiescent. When
+// executable is true, each regular file's executable bit is recorded and later
+// reproduced; otherwise every file is captured as content only. File
+// modification times never enter the tree, so touching a file cannot change
+// its digest.
+func Capture(ctx context.Context, source *os.Root, relative string, store contract.BlobWriter, executable bool) (Tree, error) {
 	if relative != "." {
 		if err := contract.Relative(relative); err != nil {
 			return Tree{}, err
@@ -64,7 +68,7 @@ func Capture(ctx context.Context, source *os.Root, relative string, store contra
 		if err != nil {
 			return err
 		}
-		item, err := captureFile(ctx, root, name, info, store)
+		item, err := captureFile(ctx, root, name, info, store, executable)
 		if err != nil {
 			return fmt.Errorf("capture %q: %w", name, err)
 		}
@@ -78,7 +82,7 @@ func Capture(ctx context.Context, source *os.Root, relative string, store contra
 	return tree, tree.Validate()
 }
 
-func captureFile(ctx context.Context, root *os.Root, name string, info fs.FileInfo, store contract.BlobWriter) (File, error) {
+func captureFile(ctx context.Context, root *os.Root, name string, info fs.FileInfo, store contract.BlobWriter, executable bool) (File, error) {
 	file, err := contract.OpenRegular(root, name, info)
 	if err != nil {
 		return File{}, err
@@ -91,9 +95,16 @@ func captureFile(ctx context.Context, root *os.Root, name string, info fs.FileIn
 	if err := contract.VerifyUnchanged(root, file, name, info, size); err != nil {
 		return File{}, err
 	}
-	return File{Path: name, Blob: digest, Size: size}, nil
+	item := File{Path: name, Blob: digest, Size: size}
+	if executable {
+		item.Executable = info.Mode().Perm()&0111 != 0
+	}
+	return item, nil
 }
 
+// Checkout materializes a tree into workspace. Files captured with
+// executable-bit semantics are written 0755 when their bit is set; everything
+// else uses the v1 normalized mode of 0644.
 func Checkout(ctx context.Context, tree Tree, workspace string, store contract.BlobReader) error {
 	if err := tree.Validate(); err != nil {
 		return err
@@ -102,7 +113,11 @@ func Checkout(ctx context.Context, tree Tree, workspace string, store contract.B
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := contract.ExtractFile(workspace, entry.Path, 0644, func(target io.Writer) error {
+		mode := fs.FileMode(0644)
+		if entry.Executable {
+			mode = 0755
+		}
+		err := contract.ExtractFile(workspace, entry.Path, mode, func(target io.Writer) error {
 			return store.CopyBlob(entry.Blob, entry.Size, target)
 		})
 		if err != nil {

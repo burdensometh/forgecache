@@ -272,17 +272,25 @@ func canonicalFutureDir(name string) (string, error) {
 	}
 }
 
-func (e Engine) snapshots(ctx context.Context, graph spec.Graph, source *os.Root, guard *retention.Guard) map[string]snapshot {
-	result := make(map[string]snapshot)
+// snapshotKey distinguishes snapshots of the same input directory when actions
+// disagree about executable-bit semantics, since the recorded trees differ.
+type snapshotKey struct {
+	name       string
+	executable bool
+}
+
+func (e Engine) snapshots(ctx context.Context, graph spec.Graph, source *os.Root, guard *retention.Guard) map[snapshotKey]snapshot {
+	result := make(map[snapshotKey]snapshot)
 	for _, id := range graph.Order {
-		name := graph.Actions[id].Input
-		if _, exists := result[name]; exists {
+		action := graph.Actions[id]
+		key := snapshotKey{name: action.Input, executable: action.InputExec}
+		if _, exists := result[key]; exists {
 			continue
 		}
 		var item snapshot
 		item.err = e.Store.Update(ctx, func(tx *cache.Tx) error {
 			var err error
-			item.tree, err = inputs.Capture(ctx, source, name, tx)
+			item.tree, err = inputs.Capture(ctx, source, key.name, tx, key.executable)
 			if err != nil {
 				return err
 			}
@@ -292,7 +300,7 @@ func (e Engine) snapshots(ctx context.Context, graph spec.Graph, source *os.Root
 			}
 			return guard.Keep(tx, item.ref)
 		})
-		result[name] = item
+		result[key] = item
 	}
 	return result
 }

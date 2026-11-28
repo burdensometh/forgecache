@@ -45,6 +45,11 @@ type ActionSpec struct {
 	TimeoutMS int                 `json:"timeout_ms,omitempty"`
 	Outputs   []OutputDeclaration `json:"outputs"`
 	DependsOn []string            `json:"depends_on,omitempty"`
+	// InputExec opts into executable-bit semantics for the input tree. When it
+	// is set, capture records each regular file's executable bit, checkout
+	// reproduces it, and the bit participates in the action identity. Plans
+	// that leave it unset keep the v1 behavior and the original action key.
+	InputExec bool `json:"input_exec,omitempty"`
 }
 
 type EnvVar struct {
@@ -67,6 +72,10 @@ type BoundAction struct {
 	TimeoutMS    int                 `json:"timeout_ms"`
 	Outputs      []OutputDeclaration `json:"outputs"`
 	Dependencies []Dependency        `json:"dependencies"`
+	// InputExec records that executable-bit semantics shaped the input tree.
+	// It is encoded only when enabled, so plans that never opt in keep the
+	// original v1 canonical bytes and action key.
+	InputExec bool `json:"input_exec,omitempty"`
 }
 
 const actionDomain = "forgecache/action/v1"
@@ -106,6 +115,7 @@ func Bind(action ActionSpec, toolchain string, tree TreeDigest, deps []Dependenc
 		Version: contract.Version, Toolchain: toolchain, Tree: tree,
 		Command: append([]string{}, action.Command...), WorkDir: workDir, Env: env,
 		TimeoutMS: timeout, Outputs: outputs, Dependencies: dependencies,
+		InputExec: action.InputExec,
 	}
 	return bound, bound.Validate()
 }

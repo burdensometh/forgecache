@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"forgecache/internal/contract"
-	"forgecache/outputs"
 	"forgecache/spec"
 )
 
@@ -137,35 +136,4 @@ func (tx *Tx) Actions(visit func(IndexEntry) error) error {
 		record, err := tx.LoadAction(key)
 		return visit(IndexEntry{Key: key, Record: record, Err: err, Bytes: info.Size()})
 	})
-}
-
-func (tx *Tx) CheckResult(record CacheRecord, deep bool) (outputs.Manifest, error) {
-	result, err := tx.LoadManifest(record.Manifest)
-	if err != nil {
-		return outputs.Manifest{}, fmt.Errorf("result manifest: %w", err)
-	}
-	if !result.Matches(record.Action.Outputs) {
-		return outputs.Manifest{}, contract.Corrupt("result declarations do not match action %s", record.Key)
-	}
-	visited := make(map[Ref]bool)
-	for _, root := range record.Roots() {
-		if visited[root] {
-			continue
-		}
-		visited[root] = true
-		links, err := tx.Links(root)
-		if err != nil {
-			return outputs.Manifest{}, fmt.Errorf("reference %s: %w", root, err)
-		}
-		for _, link := range links {
-			if err := tx.CheckBlob(link.Ref.Digest, link.Bytes, deep); err != nil {
-				return outputs.Manifest{}, fmt.Errorf("reference %s: %w", link.Ref, err)
-			}
-		}
-	}
-	return result, nil
-}
-
-func Repairable(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, contract.ErrCorrupt)
 }

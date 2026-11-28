@@ -2,7 +2,6 @@ package retention
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"forgecache/cache"
@@ -54,14 +53,16 @@ func (m Manager) AuditWith(ctx context.Context, options AuditOptions) (AuditRepo
 	err := m.Store.View(ctx, func(tx *cache.Tx) error {
 		now := m.now()
 		report.AsOfNS = now.UnixNano()
-		markers := newClosure(tx, options.Deep)
-		if err := auditLeases(tx, now, markers, owned, &report); err != nil {
+		// One shared checker and therefore one shared contract for leases,
+		// actions and unreachable objects.
+		checker := cache.NewResultChecker(tx, options.Deep)
+		if err := auditLeases(tx, now, checker, owned, &report); err != nil {
 			return err
 		}
-		if err := auditActions(tx, markers, owned, &report); err != nil {
+		if err := auditActions(tx, checker, owned, &report); err != nil {
 			return err
 		}
-		return auditObjects(tx, markers, owned, &report)
+		return auditObjects(tx, checker, owned, &report)
 	})
 	if err != nil {
 		report.Healthy = false
@@ -70,7 +71,7 @@ func (m Manager) AuditWith(ctx context.Context, options AuditOptions) (AuditRepo
 	return report, err
 }
 
-func auditLeases(tx *cache.Tx, now time.Time, markers *closure, owned *owners, report *AuditReport) error {
+func auditLeases(tx *cache.Tx, now time.Time, checker *cache.ResultChecker, owned *owners, report *AuditReport) error {
 	ids, err := tx.LeaseIDs()
 	if err != nil {
 		return err
@@ -78,7 +79,7 @@ func auditLeases(tx *cache.Tx, now time.Time, markers *closure, owned *owners, r
 	for _, id := range ids {
 		lease, err := loadLease(tx, id)
 		if err != nil {
-			if !cache.Repairable(err) {
+			if cache.ClassifyResultError(err) != cache.ResultInvalid {
 				return err
 			}
 			report.InvalidLeases++
@@ -95,14 +96,14 @@ func auditLeases(tx *cache.Tx, now time.Time, markers *closure, owned *owners, r
 			continue
 		}
 		report.Totals.ActiveLeases++
-		refs, err := markers.reach(lease.Roots)
+		refs, err := checker.Reach(lease.Roots)
 		if err != nil {
-			if !cache.Repairable(err) {
+			if cache.ClassifyResultError(err) != cache.ResultInvalid {
 				return err
 			}
 			report.InvalidLeases++
 			report.note("lease", id, err)
-			refs = markers.knownReach(lease.Roots)
+			refs = checker.Known(lease.Roots)
 			owned.complete = false
 		}
 		owned.add(Owner{Kind: "lease", ID: id}, refs)
@@ -110,70 +111,66 @@ func auditLeases(tx *cache.Tx, now time.Time, markers *closure, owned *owners, r
 	return nil
 }
 
-func auditActions(tx *cache.Tx, markers *closure, owned *owners, report *AuditReport) error {
+// auditActions judges every index entry through the same result contract used
+// by execution and collection. Confirmed invalid records are reported as
+// issues; unreadable evidence aborts the audit because the stored facts could
+// not be established.
+func auditActions(tx *cache.Tx, checker *cache.ResultChecker, owned *owners, report *AuditReport) error {
 	return tx.Actions(func(entry cache.IndexEntry) error {
 		report.Totals.Actions++
-		if entry.Err != nil {
-			if !cache.Repairable(entry.Err) {
-				return entry.Err
-			}
-			report.InvalidActions++
-			report.note("action", string(entry.Key), entry.Err)
-			owned.complete = false
-			return nil
-		}
-		record := entry.Record
-		refs, err := markers.reach(record.Roots())
-		if err == nil {
-			produced, loadErr := tx.LoadManifest(record.Manifest)
-			err = loadErr
-			if err == nil && !produced.Matches(record.Action.Outputs) {
-				err = fmt.Errorf("manifest declarations differ from action")
-			}
-		}
-		if err != nil {
-			report.InvalidActions++
-			report.note("action", string(entry.Key), err)
-			refs = markers.knownReach(record.Roots())
-			owned.complete = false
-		} else {
+		verdict := checker.VerifyEntry(entry)
+		switch verdict.Status {
+		case cache.ResultOK:
 			report.ValidActions++
+		case cache.ResultInvalid:
+			report.InvalidActions++
+			report.note("action", string(entry.Key), verdict.Err)
+			owned.complete = false
+		default:
+			return verdict.Err
 		}
-		owned.add(Owner{Kind: "action", ID: string(entry.Key)}, refs)
+		if entry.Err == nil && verdict.Status != cache.ResultOK {
+			// The shared check may have stopped at the manifest before walking
+			// the closure. Establish every leaf fact that still resolves so the
+			// ownership reconciliation keeps its historical coverage. A further
+			// confirmed-bad leaf is already covered by the action issue, but
+			// unreadable evidence must still abort the audit.
+			if _, reachErr := checker.Reach(entry.Record.Roots()); reachErr != nil &&
+				cache.ClassifyResultError(reachErr) != cache.ResultInvalid {
+				return reachErr
+			}
+		}
+		// Attribute every fact established so far. For a valid record the
+		// checker resolved the full closure while verifying it; for an invalid
+		// one Known returns the roots and links reached before the fault,
+		// matching the historical unattributed-objects accounting.
+		owned.add(Owner{Kind: "action", ID: string(entry.Key)}, checker.Known(entry.Record.Roots()))
 		return nil
 	})
 }
 
-func auditObjects(tx *cache.Tx, markers *closure, owned *owners, report *AuditReport) error {
+func auditObjects(tx *cache.Tx, checker *cache.ResultChecker, owned *owners, report *AuditReport) error {
 	return tx.Objects(func(object cache.Object) error {
 		owned.observe(report, object)
+		if checker.Visited(object.Ref) {
+			return nil
+		}
 		var err error
 		if object.Ref.Kind == cache.Blob {
-			if _, visited := markers.blobs[object.Ref]; !visited && report.Deep {
-				err = tx.CheckBlob(object.Ref.Digest, object.Bytes, true)
+			if checker.Deep() {
+				err = checker.CheckBlob(object.Ref.Digest, object.Bytes)
 			}
-		} else if _, visited := markers.links[object.Ref]; !visited {
-			_, err = markers.reach([]cache.Ref{object.Ref})
+		} else {
+			_, err = checker.Reach([]cache.Ref{object.Ref})
 		}
 		if err != nil {
-			if !cache.Repairable(err) {
+			if cache.ClassifyResultError(err) != cache.ResultInvalid {
 				return err
 			}
 			report.note(string(object.Ref.Kind), string(object.Ref.Digest), err)
 		}
 		return nil
 	})
-}
-
-func (c *closure) knownReach(roots []cache.Ref) map[cache.Ref]bool {
-	refs := make(map[cache.Ref]bool)
-	for _, root := range roots {
-		refs[root] = true
-		for _, link := range c.links[root] {
-			refs[link.Ref] = true
-		}
-	}
-	return refs
 }
 
 func isActive(tx *cache.Tx, lease RefLease, now time.Time) (bool, error) {

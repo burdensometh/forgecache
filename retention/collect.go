@@ -95,7 +95,7 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 		return nil, err
 	}
 	var plan []candidate
-	markers := newClosure(tx, policy.Deep)
+	checker := cache.NewResultChecker(tx, policy.Deep)
 	reachable := make(map[cache.Ref]int)
 	for _, lease := range leases {
 		if !lease.Active {
@@ -109,9 +109,12 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 			continue
 		}
 		total.ActiveLeases++
-		refs, err := markers.reach(lease.Roots)
+		// A retained root that cannot be explained stops the sweep: its objects
+		// must not be reclaimed while a live owner still pins them. Permission
+		// and I/O errors are unavailable evidence, not evictable bad records.
+		refs, err := checker.Reach(lease.Roots)
 		if err != nil {
-			return nil, fmt.Errorf("active lease %s: %w", lease.ID, err)
+			return nil, fmt.Errorf("active lease %s retained root: %w", lease.ID, err)
 		}
 		mergeReachable(reachable, refs)
 	}
@@ -119,7 +122,7 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 	var actions []actionRoot
 	err = tx.Actions(func(entry cache.IndexEntry) error {
 		total.Actions++
-		reason, refs, err := inspectAction(tx, entry, markers, now, policy)
+		reason, refs, err := inspectAction(entry, checker, now, policy)
 		if err != nil {
 			return err
 		}
@@ -175,28 +178,35 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 	return plan, err
 }
 
-func inspectAction(tx *cache.Tx, entry cache.IndexEntry, markers *closure, now time.Time, policy Policy) (string, map[cache.Ref]bool, error) {
+// inspectAction applies the shared result contract. Only confirmed invalid
+// records (bad index, declaration conflict, missing or corrupt leaf) become
+// eviction candidates; an unreadable record (permission/I/O) aborts the sweep
+// so a retained index is never treated as a bad record.
+func inspectAction(entry cache.IndexEntry, checker *cache.ResultChecker, now time.Time, policy Policy) (string, map[cache.Ref]bool, error) {
+	// An index that cannot itself be decoded is judged on that stored fact.
 	if entry.Err != nil {
-		if cache.Repairable(entry.Err) {
+		switch cache.ClassifyResultError(entry.Err) {
+		case cache.ResultInvalid:
 			return "invalid-index", nil, nil
+		default:
+			return "", nil, fmt.Errorf("action %s index: %w", entry.Key, entry.Err)
 		}
-		return "", nil, fmt.Errorf("action %s: %w", entry.Key, entry.Err)
 	}
 	record := entry.Record
+	// Age expiry historically precedes closure verification; an expired but
+	// damaged record is still just an expired record.
 	if policy.MaxAge > 0 && record.CreatedNS <= now.Add(-policy.MaxAge).UnixNano() {
 		return "action-expired", nil, nil
 	}
-	manifest, err := tx.LoadManifest(record.Manifest)
-	if err == nil && !manifest.Matches(record.Action.Outputs) {
+	verdict := checker.CheckRecord(record)
+	switch verdict.Status {
+	case cache.ResultInvalid:
 		return "invalid-result", nil, nil
+	case cache.ResultUnavailable:
+		return "", nil, fmt.Errorf("action %s: %w", entry.Key, verdict.Err)
 	}
-	var refs map[cache.Ref]bool
-	if err == nil {
-		refs, err = markers.reach(record.Roots())
-	}
-	if cache.Repairable(err) {
-		return "invalid-result", nil, nil
-	}
+	// The checker has already resolved this closure; reuse the memoized facts.
+	refs, err := checker.Reach(record.Roots())
 	if err != nil {
 		return "", nil, fmt.Errorf("action %s: %w", entry.Key, err)
 	}
@@ -207,6 +217,12 @@ func evict(entry cache.IndexEntry, reason string) candidate {
 	return candidate{
 		key:      entry.Key,
 		deletion: Deletion{Kind: "action", ID: string(entry.Key), Reason: reason, Bytes: entry.Bytes},
+	}
+}
+
+func mergeReachable(target map[cache.Ref]int, refs map[cache.Ref]bool) {
+	for ref := range refs {
+		target[ref]++
 	}
 }
 

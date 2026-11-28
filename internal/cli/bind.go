@@ -119,14 +119,16 @@ func (r *bindingReceipt) resolve(tx *cache.Tx) error {
 		return nil
 	}
 	if err == nil {
-		_, err = tx.CheckResult(record, false)
+		verdict := tx.CheckRecord(record, false)
+		err = verdict.Err
 	}
-	if cache.Repairable(err) {
+	switch cache.ClassifyResultError(err) {
+	case cache.ResultInvalid:
 		r.Lookup, r.Detail = "invalid", err.Error()
 		return nil
+	case cache.ResultUnavailable:
+		return err
 	}
-	if err == nil {
-		r.Lookup = "present"
-	}
-	return err
+	r.Lookup = "present"
+	return nil
 }

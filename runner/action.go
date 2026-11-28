@@ -79,13 +79,16 @@ func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *reten
 			return nil
 		}
 		if err == nil {
-			manifest, err = tx.CheckResult(candidate, true)
+			// Execution always deep-checks: equal-length bad bytes must not hit.
+			verdict := tx.CheckRecord(candidate, true)
+			manifest = verdict.Manifest
+			err = verdict.Err
 		}
-		if cache.Repairable(err) {
+		switch cache.ClassifyResultError(err) {
+		case cache.ResultInvalid:
 			receipt.Lookup, receipt.LookupDetail = "invalid", err.Error()
 			return nil
-		}
-		if err != nil {
+		case cache.ResultUnavailable:
 			return err
 		}
 		record = candidate
@@ -97,6 +100,8 @@ func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *reten
 	}
 	// Collection can acquire the write lock between verification and lease
 	// binding. Recheck the index and closure while attaching the live root.
+	// The recheck is shallow because the deep evidence was just established
+	// and this phase only needs to confirm the record did not change.
 	err = e.Store.Update(ctx, func(tx *cache.Tx) error {
 		current, err := tx.LoadAction(key)
 		if err != nil {
@@ -105,16 +110,17 @@ func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *reten
 		if current.Manifest != record.Manifest || current.CreatedNS != record.CreatedNS {
 			return contract.Corrupt("action changed while attaching cache hit")
 		}
-		if _, err := tx.CheckResult(current, false); err != nil {
-			return err
+		verdict := tx.CheckRecord(current, false)
+		if verdict.Err != nil {
+			return verdict.Err
 		}
 		return guard.Keep(tx, current.Roots()...)
 	})
-	if cache.Repairable(err) {
+	switch cache.ClassifyResultError(err) {
+	case cache.ResultInvalid:
 		receipt.Lookup, receipt.LookupDetail = "invalid", err.Error()
 		return record, manifest, nil
-	}
-	if err != nil {
+	case cache.ResultUnavailable:
 		receipt.Lookup, receipt.LookupDetail = "failed", err.Error()
 	}
 	return record, manifest, err

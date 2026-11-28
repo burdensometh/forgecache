@@ -124,23 +124,9 @@ func (tx *Tx) Links(ref Ref) ([]Link, error) {
 	}
 }
 
+// CheckRoot verifies a retained tree or manifest root and every leaf it
+// references, using the shared shallow/deep result contract.
 func (tx *Tx) CheckRoot(ref Ref, deep bool) error {
-	children, err := tx.Links(ref)
-	if err != nil {
-		return err
-	}
-	seen := make(map[Ref]int64, len(children))
-	for _, link := range children {
-		if size, ok := seen[link.Ref]; ok {
-			if size != link.Bytes {
-				return contract.Corrupt("inconsistent size for %s", link.Ref)
-			}
-			continue
-		}
-		if err := tx.CheckBlob(link.Ref.Digest, link.Bytes, deep); err != nil {
-			return err
-		}
-		seen[link.Ref] = link.Bytes
-	}
-	return nil
+	_, err := NewResultChecker(tx, deep).Reach([]Ref{ref})
+	return err
 }

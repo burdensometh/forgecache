@@ -153,8 +153,8 @@ func (m Manager) PinTx(tx *cache.Tx, id string, ttl time.Duration, refs []cache.
 	default:
 		return RefLease{}, err
 	}
-	closure := newClosure(tx, false)
-	if _, err := closure.reach(lease.Roots); err != nil {
+	closure := cache.NewResultChecker(tx, false)
+	if _, err := closure.Reach(lease.Roots); err != nil {
 		return RefLease{}, err
 	}
 	if err := saveLease(tx, lease); err != nil {

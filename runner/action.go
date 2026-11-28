@@ -13,7 +13,7 @@ import (
 	"forgecache/spec"
 )
 
-func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain string, input snapshot, dependencies map[string]artifact, guard *retention.Guard) (result outcome) {
+func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain string, input snapshot, dependencies map[string]artifact, guard *retention.Guard, verifier *cache.Verifier) (result outcome) {
 	result.receipt = ActionReceipt{ID: action.ID, Status: StatusFailed}
 	r := &result.receipt
 	if input.err != nil {
@@ -34,7 +34,7 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 		return result
 	}
 	err = e.Store.WithAction(ctx, r.Key, func() error {
-		record, manifest, err := e.lookup(ctx, r, guard)
+		record, manifest, err := e.lookup(ctx, r, guard, verifier)
 		if err != nil {
 			return stageError{"lookup", err}
 		}
@@ -68,7 +68,7 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 	return result
 }
 
-func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *retention.Guard) (cache.CacheRecord, outputs.Manifest, error) {
+func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *retention.Guard, verifier *cache.Verifier) (cache.CacheRecord, outputs.Manifest, error) {
 	var record cache.CacheRecord
 	var manifest outputs.Manifest
 	key := receipt.Key
@@ -79,7 +79,7 @@ func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *reten
 			return nil
 		}
 		if err == nil {
-			manifest, err = tx.CheckResult(candidate, true)
+			manifest, err = verifier.CheckResult(tx, candidate, true)
 		}
 		if cache.Repairable(err) {
 			receipt.Lookup, receipt.LookupDetail = "invalid", err.Error()

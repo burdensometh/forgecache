@@ -217,11 +217,15 @@ func (tx *Tx) DeleteObject(ref Ref) error {
 }
 
 func (tx *Tx) CheckBlob(digest contract.Digest, size int64, deep bool) error {
+	return tx.checkBlob(digest, size, deep, nil)
+}
+
+func (tx *Tx) checkBlob(digest contract.Digest, size int64, deep bool, verifier *Verifier) error {
 	if err := tx.check(false); err != nil {
 		return err
 	}
 	if deep {
-		return tx.CopyBlob(digest, size, nil)
+		return verifier.checkBlob(tx, digest, size)
 	}
 	path, err := tx.store.objectPath(Ref{Kind: Blob, Digest: digest})
 	if err != nil {

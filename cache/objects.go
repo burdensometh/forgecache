@@ -125,6 +125,16 @@ func (tx *Tx) Links(ref Ref) ([]Link, error) {
 }
 
 func (tx *Tx) CheckRoot(ref Ref, deep bool) error {
+	return tx.checkRoot(ref, deep, nil)
+}
+
+// CheckRoot verifies one root's own children. When deep, physical blob hashes
+// may be shared with other roots checked through the same verifier.
+func (v *Verifier) CheckRoot(tx *Tx, ref Ref, deep bool) error {
+	return tx.checkRoot(ref, deep, v)
+}
+
+func (tx *Tx) checkRoot(ref Ref, deep bool, verifier *Verifier) error {
 	children, err := tx.Links(ref)
 	if err != nil {
 		return err
@@ -137,7 +147,7 @@ func (tx *Tx) CheckRoot(ref Ref, deep bool) error {
 			}
 			continue
 		}
-		if err := tx.CheckBlob(link.Ref.Digest, link.Bytes, deep); err != nil {
+		if err := tx.checkBlob(link.Ref.Digest, link.Bytes, deep, verifier); err != nil {
 			return err
 		}
 		seen[link.Ref] = link.Bytes

@@ -140,6 +140,18 @@ func (tx *Tx) Actions(visit func(IndexEntry) error) error {
 }
 
 func (tx *Tx) CheckResult(record CacheRecord, deep bool) (outputs.Manifest, error) {
+	return tx.checkResult(record, deep, nil)
+}
+
+// CheckResult verifies one action's own record, result declarations and
+// reference closure. When deep, the physical hash of each blob is shared with
+// other actions verified through the same verifier; closure membership,
+// declared sizes and manifest declarations remain per action.
+func (v *Verifier) CheckResult(tx *Tx, record CacheRecord, deep bool) (outputs.Manifest, error) {
+	return tx.checkResult(record, deep, v)
+}
+
+func (tx *Tx) checkResult(record CacheRecord, deep bool, verifier *Verifier) (outputs.Manifest, error) {
 	result, err := tx.LoadManifest(record.Manifest)
 	if err != nil {
 		return outputs.Manifest{}, fmt.Errorf("result manifest: %w", err)
@@ -158,7 +170,7 @@ func (tx *Tx) CheckResult(record CacheRecord, deep bool) (outputs.Manifest, erro
 			return outputs.Manifest{}, fmt.Errorf("reference %s: %w", root, err)
 		}
 		for _, link := range links {
-			if err := tx.CheckBlob(link.Ref.Digest, link.Bytes, deep); err != nil {
+			if err := tx.checkBlob(link.Ref.Digest, link.Bytes, deep, verifier); err != nil {
 				return outputs.Manifest{}, fmt.Errorf("reference %s: %w", link.Ref, err)
 			}
 		}

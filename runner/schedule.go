@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 
+	"forgecache/cache"
 	"forgecache/retention"
 	"forgecache/spec"
 )
@@ -16,7 +17,7 @@ type outcome struct {
 
 // schedule keeps graph mutation in one goroutine. Workers receive immutable
 // snapshots and dependency artifacts and send exactly one terminal outcome.
-func (e Engine) schedule(ctx context.Context, req Request, graph spec.Graph, snapshots map[string]snapshot, guard *retention.Guard) map[string]outcome {
+func (e Engine) schedule(ctx context.Context, req Request, graph spec.Graph, snapshots map[string]snapshot, guard *retention.Guard, verifier *cache.Verifier) map[string]outcome {
 	incoming := make(map[string]int, len(graph.Order))
 	done := make(map[string]outcome, len(graph.Order))
 	var ready []string
@@ -58,7 +59,7 @@ func (e Engine) schedule(ctx context.Context, req Request, graph spec.Graph, sna
 			default:
 				running++
 				go func() {
-					completed <- e.action(ctx, action, req.Plan.Toolchain, snapshots[action.Input], deps, guard)
+					completed <- e.action(ctx, action, req.Plan.Toolchain, snapshots[action.Input], deps, guard, verifier)
 				}()
 			}
 		}

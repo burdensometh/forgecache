@@ -133,7 +133,7 @@ func (e Engine) Run(ctx context.Context, req Request) (receipt Receipt, runErr e
 			receipt.InputTrees++
 		}
 	}
-	outcomes := e.schedule(ctx, req, graph, snapshots, guard)
+	outcomes := e.schedule(ctx, req, graph, snapshots, guard, cache.NewVerifier())
 	failed := 0
 	for _, id := range graph.Order {
 		result := outcomes[id].receipt

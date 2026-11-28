@@ -130,6 +130,61 @@ func TestColdWarmAndInputInvalidation(t *testing.T) {
 	verifyFile(t, filepath.Join(req.Destination, "package", "dist", "result"), "changed\n")
 }
 
+func TestSharedBlobVerifiedOncePerPlanAcrossActions(t *testing.T) {
+	ctx := context.Background()
+	h := newHabitat(t)
+	// Both actions consume the same input tree and produce the same bytes,
+	// so every reference points at one blob. Deep verification must hash that
+	// blob once for the whole plan while still returning hits for both.
+	first := node("one", "cat nested/message.txt > result", out("result"))
+	second := node("two", "cat nested/message.txt > result; :", out("result"))
+	req := request(h.source, first, second)
+	cold, err := h.engine.Run(ctx, req)
+	if err != nil || cold.Processes != 2 {
+		t.Fatalf("cold: %+v: %v", cold, err)
+	}
+	if cold.Actions[0].Manifest != cold.Actions[1].Manifest || cold.Actions[0].Tree != cold.Actions[1].Tree {
+		t.Fatalf("actions no longer share content: %+v", cold.Actions)
+	}
+	warm, err := h.engine.Run(ctx, req)
+	if err != nil || warm.Processes != 0 || warm.CacheHits != 2 {
+		t.Fatalf("warm: %+v: %v", warm, err)
+	}
+}
+
+func TestBlobSwapBetweenPlansInvalidatesEveryReference(t *testing.T) {
+	ctx := context.Background()
+	h := newHabitat(t)
+	// Both actions emit the same literal bytes, so their result manifests
+	// share one output blob that input re-capture will not rewrite.
+	first := node("one", "printf artifact > result", out("result"))
+	second := node("two", "printf artifact > result; :", out("result"))
+	req := request(h.source, first, second)
+	if _, err := h.engine.Run(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the shared blob with equal-length bad bytes between plans. Each
+	// action must reject its own reference on the new plan; a conclusion
+	// shared within a previous plan must not be inherited.
+	digest := contract.Sum([]byte("artifact"))
+	target := filepath.Join(h.store.Root(), "blobs", string(digest[:2]), string(digest[2:]))
+	if err := os.WriteFile(target, []byte("ARTIFACT"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := h.engine.Run(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repaired.Processes != 2 || repaired.CacheHits != 0 {
+		t.Fatalf("repaired: %+v", repaired)
+	}
+	for _, action := range repaired.Actions {
+		if action.Lookup != "invalid" {
+			t.Fatalf("action %s inherited a stale conclusion: %+v", action.ID, action)
+		}
+	}
+}
+
 func TestBadResultIsNeverAHit(t *testing.T) {
 	for _, remove := range []bool{true, false} {
 		t.Run(fmt.Sprint(remove), func(t *testing.T) {

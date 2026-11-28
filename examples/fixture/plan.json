@@ -12,6 +12,7 @@
       "id": "package",
       "input": "src",
       "depends_on": ["compile"],
+      "select": {"compile": ["build/hello"]},
       "command": ["/bin/sh", "-eu", "-c", "mkdir -p dist/empty; cp -p \"$FORGECACHE_DEPS/compile/build/hello\" dist/hello; ./dist/hello > dist/report.txt; printf '%s\\n' \"$RELEASE\" >> dist/report.txt"],
       "env": {"RELEASE": "fixture-v1"},
       "outputs": [{"path": "dist", "kind": "directory"}]

@@ -21,15 +21,47 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 		return result
 	}
 	r.Tree = input.ref.Digest
+	// Each direct dependency is projected onto the consumer's selection before
+	// binding. The projection digest, not the producer's whole result, enters
+	// the action key, so an unselected producer change keeps the key stable.
+	// A missing declared path fails here, before any process starts.
+	staged := make(map[string]artifact, len(dependencies))
+	projected := make(map[string]artifact)
 	bindings := make([]spec.Dependency, 0, len(dependencies))
 	for name, dep := range dependencies {
-		bindings = append(bindings, spec.Dependency{ID: name, Manifest: dep.digest})
+		selection := action.Selects[name]
+		if len(selection) == 0 {
+			staged[name] = dep
+			bindings = append(bindings, spec.Dependency{ID: name, Manifest: dep.digest})
+			continue
+		}
+		manifest, err := outputs.Project(dep.manifest, selection)
+		if err != nil {
+			r.Stage, r.Error = "bind", err.Error()
+			return result
+		}
+		digest, err := manifest.Digest()
+		if err != nil {
+			r.Stage, r.Error = "bind", err.Error()
+			return result
+		}
+		value := artifact{digest: digest, manifest: manifest}
+		staged[name] = value
+		projected[name] = value
+		bindings = append(bindings, spec.Dependency{ID: name, Manifest: digest})
 	}
 	bound, err := spec.Bind(action, toolchain, input.ref.Digest, bindings)
 	if err == nil {
 		r.Key, err = bound.Key()
 	}
 	if err != nil {
+		r.Stage, r.Error = "bind", err.Error()
+		return result
+	}
+	// A narrowed dependency binds to a derived manifest. It must be stored and
+	// held by this run's lease before lookup validates the dependency closure,
+	// because no producer record references the derived subset.
+	if err := e.retainProjections(ctx, projected, guard); err != nil {
 		r.Stage, r.Error = "bind", err.Error()
 		return result
 	}
@@ -45,7 +77,7 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 			r.Status = StatusHit
 			return nil
 		}
-		value, err := e.execute(ctx, r, bound, input, dependencies, guard)
+		value, err := e.execute(ctx, r, bound, input, staged, guard)
 		if err != nil {
 			return err
 		}
@@ -66,6 +98,31 @@ func (e Engine) action(ctx context.Context, action spec.ActionSpec, toolchain st
 		}
 	}
 	return result
+}
+
+// retainProjections persists derived selection manifests and holds them with
+// the run lease while the consumer checks out and delivers its results. When
+// no dependency is narrowed the map is empty: the producer result is already a
+// stored, leased manifest.
+func (e Engine) retainProjections(ctx context.Context, projected map[string]artifact, guard *retention.Guard) error {
+	if len(projected) == 0 {
+		return nil
+	}
+	return e.Store.Update(ctx, func(tx *cache.Tx) error {
+		for _, item := range projected {
+			ref, err := tx.PutManifest(item.manifest)
+			if err != nil {
+				return fmt.Errorf("retain selection manifest: %w", err)
+			}
+			if ref.Digest != item.digest {
+				return contract.Corrupt("selection manifest digest changed while storing")
+			}
+			if err := guard.Keep(tx, ref); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (e Engine) lookup(ctx context.Context, receipt *ActionReceipt, guard *retention.Guard) (cache.CacheRecord, outputs.Manifest, error) {

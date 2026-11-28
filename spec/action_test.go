@@ -8,6 +8,47 @@ import (
 	"forgecache/internal/contract"
 )
 
+func TestSelectionNormalizationAndKey(t *testing.T) {
+	input := contract.Sum([]byte("tree"))
+	output := contract.Sum([]byte("manifest"))
+	base := ActionSpec{
+		ID: "consumer", Input: ".", Command: []string{"/bin/sh"},
+		Outputs:   []OutputDeclaration{},
+		DependsOn: []string{"producer"},
+		Selects:   map[string][]string{"producer": {"build/wanted.txt", "build/extra.txt"}},
+	}
+	first, err := Bind(base, "linux", input, []Dependency{{ID: "producer", Manifest: output}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first.Dependencies[0].Select, []string{"build/extra.txt", "build/wanted.txt"}) {
+		t.Fatalf("selection not normalized: %+v", first.Dependencies[0].Select)
+	}
+	// Reordered input yields the same bound action and key.
+	reordered := base
+	reordered.Selects = map[string][]string{"producer": {"build/extra.txt", "build/wanted.txt"}}
+	second, err := Bind(reordered, "linux", input, []Dependency{{ID: "producer", Manifest: output}})
+	if err != nil || !reflect.DeepEqual(first, second) {
+		t.Fatalf("equivalent selections differ: %+v %+v %v", first, second, err)
+	}
+	// A different selection changes the key.
+	changed := base
+	changed.Selects = map[string][]string{"producer": {"build/extra.txt"}}
+	third, err := Bind(changed, "linux", input, []Dependency{{ID: "producer", Manifest: output}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalKey, _ := first.Key()
+	changedKey, _ := third.Key()
+	if originalKey == changedKey {
+		t.Fatal("selection must participate in the action key")
+	}
+	// A binding that disagrees with the plan selection is rejected.
+	if _, err := Bind(base, "linux", input, []Dependency{{ID: "producer", Manifest: output, Select: []string{"build/wanted.txt"}}}); err == nil {
+		t.Fatal("binding selection out of sync with the plan was accepted")
+	}
+}
+
 func TestActionCanonicalOrderAndRead(t *testing.T) {
 	input := contract.Sum([]byte("tree"))
 	output := contract.Sum([]byte("manifest"))
@@ -54,13 +95,17 @@ func TestActionCanonicalOrderAndRead(t *testing.T) {
 
 func TestPlanValidation(t *testing.T) {
 	table := map[string]string{
-		"duplicate-field": `{"version":1,"version":1,"toolchain":"x","actions":[]}`,
-		"missing-action":  `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["b"]}]}`,
-		"cycle":           `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["b"]},{"id":"b","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["a"]}]}`,
-		"overlap":         `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":"d","kind":"directory"},{"path":"d/f","kind":"file"}]}]}`,
-		"escape":          `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"../s","command":["/bin/sh"],"outputs":[]}]}`,
-		"reserved-dir":    `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":".forgecache/deps","kind":"directory"}]}]}`,
-		"no-outs":         `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"]}]}`,
+		"duplicate-field":   `{"version":1,"version":1,"toolchain":"x","actions":[]}`,
+		"missing-action":    `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["b"]}]}`,
+		"cycle":             `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["b"]},{"id":"b","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["a"]}]}`,
+		"overlap":           `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":"d","kind":"directory"},{"path":"d/f","kind":"file"}]}]}`,
+		"escape":            `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"../s","command":["/bin/sh"],"outputs":[]}]}`,
+		"reserved-dir":      `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[{"path":".forgecache/deps","kind":"directory"}]}]}`,
+		"no-outs":           `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"]}]}`,
+		"select-undeclared": `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"select":{"b":["x"]}}]}`,
+		"select-escape":     `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["b"],"select":{"b":["../x"]}},{"id":"b","input":"s","command":["/bin/sh"],"outputs":[]}]}`,
+		"select-overlap":    `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["b"],"select":{"b":["d","d/f"]}},{"id":"b","input":"s","command":["/bin/sh"],"outputs":[]}]}`,
+		"select-reserved":   `{"version":1,"toolchain":"x","actions":[{"id":"a","input":"s","command":["/bin/sh"],"outputs":[],"depends_on":["b"],"select":{"b":[".forgecache/x"]}},{"id":"b","input":"s","command":["/bin/sh"],"outputs":[]}]}`,
 	}
 	for name, input := range table {
 		t.Run(name, func(t *testing.T) {

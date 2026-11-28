@@ -10,6 +10,7 @@ import (
 
 	"forgecache/cache"
 	"forgecache/internal/contract"
+	"forgecache/outputs"
 	"forgecache/spec"
 )
 
@@ -78,25 +79,44 @@ func runBind(a app, args []string) error {
 	if !exists {
 		return fmt.Errorf("plan contains no action %q", *id)
 	}
-	refs := make([]spec.Dependency, 0, len(dependencies))
-	for name, digest := range dependencies {
-		refs = append(refs, spec.Dependency{ID: name, Manifest: digest})
-	}
-	bound, err := spec.Bind(selected, plan.Toolchain, treeDigest, refs)
-	if err != nil {
-		return err
-	}
-	key, err := bound.Key()
-	if err != nil {
-		return err
-	}
 	store, err := a.open()
 	if err != nil {
 		return err
 	}
-	receipt := bindingReceipt{Version: contract.Version, ID: *id, Key: key, Action: bound}
+	receipt := bindingReceipt{Version: contract.Version, ID: *id}
 	err = store.View(a.ctx, func(tx *cache.Tx) error {
-		return receipt.resolve(tx)
+		// The supplied digests name the producer's full results. A dependency
+		// with a selection binds to its projection, so the displayed key matches
+		// what a run would compute from the same recorded manifests.
+		producers := make([]spec.Dependency, 0, len(dependencies))
+		refs := make([]spec.Dependency, 0, len(dependencies))
+		for name, digest := range dependencies {
+			producers = append(producers, spec.Dependency{ID: name, Manifest: digest})
+			if selection := selected.Selects[name]; len(selection) > 0 {
+				manifest, err := tx.LoadManifest(digest)
+				if err != nil {
+					return fmt.Errorf("dependency %s: %w", name, err)
+				}
+				projected, err := outputs.Project(manifest, selection)
+				if err != nil {
+					return fmt.Errorf("dependency %s: %w", name, err)
+				}
+				if digest, err = projected.Digest(); err != nil {
+					return fmt.Errorf("dependency %s: %w", name, err)
+				}
+			}
+			refs = append(refs, spec.Dependency{ID: name, Manifest: digest})
+		}
+		bound, err := spec.Bind(selected, plan.Toolchain, treeDigest, refs)
+		if err != nil {
+			return err
+		}
+		key, err := bound.Key()
+		if err != nil {
+			return err
+		}
+		receipt.Key, receipt.Action = key, bound
+		return receipt.resolve(tx, producers)
 	})
 	if err != nil {
 		return err
@@ -104,11 +124,11 @@ func runBind(a app, args []string) error {
 	return a.emit(receipt, nil)
 }
 
-func (r *bindingReceipt) resolve(tx *cache.Tx) error {
+func (r *bindingReceipt) resolve(tx *cache.Tx, producers []spec.Dependency) error {
 	if err := tx.CheckRoot(cache.Ref{Kind: cache.Tree, Digest: r.Action.Tree}, false); err != nil {
 		return fmt.Errorf("input tree: %w", err)
 	}
-	for _, dep := range r.Action.Dependencies {
+	for _, dep := range producers {
 		if err := tx.CheckRoot(cache.Ref{Kind: cache.Manifest, Digest: dep.Manifest}, false); err != nil {
 			return fmt.Errorf("dependency %s: %w", dep.ID, err)
 		}

@@ -4,6 +4,7 @@ package outputs
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"forgecache/internal/contract"
 	"forgecache/spec"
@@ -102,11 +103,73 @@ func (m Manifest) Matches(declarations []spec.OutputDeclaration) bool {
 	return true
 }
 
+// Project returns the subset of a producer manifest requested by a consumer
+// selection. The result keeps only the selected paths and the entries that
+// realize them: a selected file contributes its single entry, a selected
+// directory contributes its whole subtree (including nested directories).
+//
+// A selected path that the producer does not provide fails here, before a
+// consumer process is started. An empty selection is the whole-artifact
+// default and returns the manifest unchanged.
+func Project(manifest Manifest, selection []string) (Manifest, error) {
+	if err := spec.ValidateSelection(selection); err != nil {
+		return Manifest{}, err
+	}
+	selection = spec.NormalizeSelection(selection)
+	if len(selection) == 0 {
+		return manifest, nil
+	}
+	byPath := make(map[string]Entry, len(manifest.Entries))
+	for _, entry := range manifest.Entries {
+		byPath[entry.Path] = entry
+	}
+	chosen := make(map[string]Entry, len(selection))
+	var declarations []spec.OutputDeclaration
+	for _, name := range selection {
+		entry, exists := byPath[name]
+		if !exists {
+			return Manifest{}, fmt.Errorf("dependency does not provide selected path %q", name)
+		}
+		chosen[name] = entry
+		declarations = append(declarations, spec.OutputDeclaration{Path: name, Kind: entry.Kind})
+		if entry.Kind != spec.OutputDirectory {
+			continue
+		}
+		prefix := name + "/"
+		for _, descendant := range manifest.Entries {
+			if strings.HasPrefix(descendant.Path, prefix) {
+				chosen[descendant.Path] = descendant
+			}
+		}
+	}
+	sort.Slice(declarations, func(i, j int) bool { return declarations[i].Path < declarations[j].Path })
+	entries := make([]Entry, 0, len(chosen))
+	for _, entry := range chosen {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	projected := Manifest{Version: contract.Version, Declarations: declarations, Entries: entries}
+	if err := projected.Validate(); err != nil {
+		return Manifest{}, err
+	}
+	return projected, nil
+}
+
 func (m Manifest) Encode() ([]byte, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
 	return contract.Marshal(m)
+}
+
+// Digest identifies the encoded manifest, matching how the store addresses
+// stored manifests.
+func (m Manifest) Digest() (contract.Digest, error) {
+	data, err := m.Encode()
+	if err != nil {
+		return "", err
+	}
+	return DigestBytes(data), nil
 }
 
 func DecodeV1(data []byte) (Manifest, error) {

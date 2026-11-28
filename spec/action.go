@@ -36,6 +36,13 @@ const (
 
 // ActionSpec is the caller-facing contract. Inputs and id are plan-local;
 // the input tree and the named dependency manifests enter the action key.
+//
+// Selects optionally narrows what each direct dependency exposes. The key
+// lists dependency IDs, and the value lists the artifact paths that must be
+// staged under $FORGECACHE_DEPS/<ID>. A dependency without a selection
+// exposes its complete artifact. The selection is part of the action
+// identity: only the selected paths and their contents matter, so a change
+// in an unselected output does not invalidate the consumer.
 type ActionSpec struct {
 	ID        string              `json:"id"`
 	Input     string              `json:"input"`
@@ -45,6 +52,7 @@ type ActionSpec struct {
 	TimeoutMS int                 `json:"timeout_ms,omitempty"`
 	Outputs   []OutputDeclaration `json:"outputs"`
 	DependsOn []string            `json:"depends_on,omitempty"`
+	Selects   map[string][]string `json:"select,omitempty"`
 }
 
 type EnvVar struct {
@@ -52,9 +60,15 @@ type EnvVar struct {
 	Value string `json:"value"`
 }
 
+// Dependency is a direct dependency binding. Manifest identifies the
+// manifest this consumer materializes from. For a dependency without a
+// selection that is the producer's complete result. With a selection it is
+// the projection of that result onto the selected paths, so the action key
+// reacts to selected content only. Select records the requested paths.
 type Dependency struct {
 	ID       string          `json:"id"`
 	Manifest contract.Digest `json:"manifest"`
+	Select   []string        `json:"select,omitempty"`
 }
 
 type BoundAction struct {
@@ -93,6 +107,13 @@ func Bind(action ActionSpec, toolchain string, tree TreeDigest, deps []Dependenc
 		if dependencies[i].ID != name {
 			return BoundAction{}, fmt.Errorf("missing dependency binding %q", name)
 		}
+		selection := action.Selects[name]
+		if len(selection) == 0 {
+			selection = nil
+		}
+		if err := bindSelect(&dependencies[i], selection); err != nil {
+			return BoundAction{}, fmt.Errorf("dependency %q: %w", name, err)
+		}
 	}
 	workDir := action.WorkDir
 	if workDir == "" {
@@ -108,6 +129,60 @@ func Bind(action ActionSpec, toolchain string, tree TreeDigest, deps []Dependenc
 		TimeoutMS: timeout, Outputs: outputs, Dependencies: dependencies,
 	}
 	return bound, bound.Validate()
+}
+
+// bindSelect normalizes a dependency's selection. A caller may omit the
+// binding's Select and inherit the plan-level selection; when it supplies
+// both, they must agree. The plan-level selection is authoritative.
+func bindSelect(binding *Dependency, selection []string) error {
+	if err := ValidateSelection(selection); err != nil {
+		return err
+	}
+	normalized := NormalizeSelection(selection)
+	switch {
+	case binding.Select == nil:
+		binding.Select = normalized
+	case len(normalized) == 0:
+		if len(binding.Select) != 0 {
+			return fmt.Errorf("selection %v was not declared by the plan", binding.Select)
+		}
+		binding.Select = nil
+	default:
+		if !sameStrings(binding.Select, normalized) {
+			return fmt.Errorf("selection does not match the plan")
+		}
+		binding.Select = normalized
+	}
+	return nil
+}
+
+// NormalizeSelection returns the sorted, deduplicated selection. An empty
+// result means "the whole artifact" and is returned as nil.
+func NormalizeSelection(selection []string) []string {
+	if len(selection) == 0 {
+		return nil
+	}
+	normalized := append([]string{}, selection...)
+	sort.Strings(normalized)
+	out := normalized[:0]
+	for _, name := range normalized {
+		if len(out) == 0 || out[len(out)-1] != name {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func sameStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (a ActionSpec) Validate() error {
@@ -147,6 +222,43 @@ func (a ActionSpec) Validate() error {
 			return fmt.Errorf("invalid or repeated dependency %q", name)
 		}
 		seen[name] = true
+	}
+	for name, selection := range a.Selects {
+		if !seen[name] {
+			return fmt.Errorf("selection names undeclared dependency %q", name)
+		}
+		if err := ValidateSelection(selection); err != nil {
+			return fmt.Errorf("dependency %q selection: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// ValidateSelection checks a dependency selection. An empty selection is the
+// "whole artifact" default and is always valid. Selected paths use the same
+// workspace-path rules as output declarations, and may not overlap: a
+// selected directory already exposes everything beneath it.
+func ValidateSelection(selection []string) error {
+	if len(selection) > MaxOutputs {
+		return fmt.Errorf("too many selected paths")
+	}
+	seen := make(map[string]bool, len(selection))
+	for _, name := range selection {
+		if err := contract.WorkspacePath(name); err != nil {
+			return fmt.Errorf("selected path: %w", err)
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate selected path %q", name)
+		}
+		seen[name] = true
+	}
+	for name := range seen {
+		for prefix := name; strings.Contains(prefix, "/"); {
+			prefix = prefix[:strings.LastIndexByte(prefix, '/')]
+			if seen[prefix] {
+				return fmt.Errorf("overlapping selected paths %q and %q", prefix, name)
+			}
+		}
 	}
 	return nil
 }
@@ -189,6 +301,14 @@ func (a BoundAction) Validate() error {
 		if !contract.Identifier(dep.ID) || !dep.Manifest.Valid() ||
 			i > 0 && a.Dependencies[i-1].ID >= dep.ID {
 			return fmt.Errorf("invalid or unordered dependency %q", dep.ID)
+		}
+		if err := ValidateSelection(dep.Select); err != nil {
+			return fmt.Errorf("dependency %q selection: %w", dep.ID, err)
+		}
+		for j := 1; j < len(dep.Select); j++ {
+			if dep.Select[j-1] >= dep.Select[j] {
+				return fmt.Errorf("dependency %q selection must be ordered and unique", dep.ID)
+			}
 		}
 	}
 	return nil

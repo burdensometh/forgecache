@@ -30,7 +30,7 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 | --- | --- |
 | `run -plan P -source S -out D` | 执行动作图，成功时将每个产物集合发布到 `D/ACTION_ID` |
 | `snapshot -source S -input PATH -pin ID` | 导入输入树，按需在同一写事务中保留 |
-| `bind -plan P -id ID -tree HASH` | 显示已记录输入下的规范动作与动作键，可重复传 `-dependency ID=HASH` |
+| `bind -plan P -id ID -tree HASH` | 显示已记录输入下的规范动作与动作键，可重复传 `-dependency ID=HASH`；依赖有选择时传入生产方整份清单，回报投影后的动作键 |
 | `inspect -action HASH -deep` | 检查动作闭包与内容摘要，也可用 `-tree` 或 `-manifest` |
 | `restore -action HASH -out D` | 从已缓存动作恢复产物，也可恢复指定树或清单 |
 | `pin -id ID -ttl 24h tree:HASH` | 为树或清单建立到期的持久保留 |
@@ -46,6 +46,8 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 ## 动作与执行边界
 
 计划示例见 [examples/fixture/plan.json](examples/fixture/plan.json)。每个动作指定唯一 ID、输入子目录、非空 argv 和输出声明。输入为 `.` 时选定 source 根。argv 的首项为绝对可执行路径，执行器直接传递 argv。可信计划可显式指定 shell。依赖结果位于相对当前工作目录的 `$FORGECACHE_DEPS/<ACTION_ID>`。输出声明统一以工作区根为基准。空输出声明可写作 `[]`。
+
+动作可用 `select` 声明从每个直接依赖读取的产物路径，键为依赖 ID，值为路径数组。消费方只在该依赖目录看到被选中的文件、被选中目录的完整子树，以及这些路径所需的父目录；未选中的兄弟产物不会出现。选择进入动作身份，身份绑定的是依赖产物在选择下的投影摘要而非整份清单，因此选择与路径不变时，生产方未选产物的变化不会让消费方重跑。被选路径在消费进程启动前按生产方清单核对，缺失或类型不符会明确失败。省略某依赖的选择时沿用整份产物。`select` 列出的 ID 必须出现在 `depends_on` 中，选中路径不得重叠。
 
 动作键绑定 toolchain、输入树、argv、工作目录、显式环境、超时、输出声明以及依赖 ID 和产物清单。调用者负责为外部工具链与镜像环境选用完整、稳定且可追溯的 toolchain 值。环境从固定 PATH、区域设置、时区、隔离 HOME/TMPDIR 和显式变量构造。为了可复现，工具和脚本应避免将临时绝对路径、随机值或未声明外部状态写入产物。
 

@@ -42,7 +42,7 @@ func Open(root string, maxBlob int64) (*Store, error) {
 		return nil, fmt.Errorf("store root must be a directory")
 	}
 	store := &Store{root: absolute, maxBlob: maxBlob}
-	for _, sub := range []string{"blobs", "trees", "manifests", "actions", "incoming", "locks", "leases", "guards"} {
+	for _, sub := range []string{"blobs", "trees", "manifests", "actions", "incoming", "locks", "leases", "guards", "checkpoints"} {
 		if err := contract.EnsureDir(store.path(sub), 0700); err != nil {
 			return nil, err
 		}

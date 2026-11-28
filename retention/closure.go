@@ -59,3 +59,18 @@ func mergeReachable(target map[cache.Ref]int, refs map[cache.Ref]bool) {
 		target[ref]++
 	}
 }
+
+// checkpointRoots returns the inputs and completed results a named plan
+// checkpoint depends on. They are reclaim roots so an interrupted run can
+// resume against intact artifacts rather than starting the plan over.
+func checkpointRoots(tx *cache.Tx) ([]cache.Ref, error) {
+	checkpoints, err := tx.Checkpoints()
+	if err != nil {
+		return nil, err
+	}
+	var roots []cache.Ref
+	for _, checkpoint := range checkpoints {
+		roots = append(roots, checkpointRefsOf(checkpoint)...)
+	}
+	return rootsOf(roots), nil
+}

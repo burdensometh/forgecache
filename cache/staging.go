@@ -21,7 +21,7 @@ func (tx *Tx) PruneStaging() (StagingReport, error) {
 	if err := tx.check(true); err != nil {
 		return report, err
 	}
-	for _, base := range []string{"incoming", "leases", ""} {
+	for _, base := range []string{"incoming", "leases", "checkpoints", ""} {
 		prefix := ".forgecache-write-"
 		if base == "incoming" {
 			prefix = "blob-"

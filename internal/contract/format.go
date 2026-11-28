@@ -149,3 +149,21 @@ func Identifier(name string) bool {
 	}
 	return true
 }
+
+// CheckpointName accepts the portable, case-preserving names a CI job uses to
+// address a resumable plan. The first byte is alphanumeric and the name never
+// names a directory itself.
+func CheckpointName(name string) bool {
+	if name == "" || len(name) > 128 || name == "." || name == ".." {
+		return false
+	}
+	for i, c := range name {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case i > 0 && (c == '-' || c == '_' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return true
+}

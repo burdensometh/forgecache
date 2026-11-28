@@ -8,10 +8,55 @@ import (
 	"forgecache/internal/contract"
 )
 
+const planDomain = "forgecache/plan/v1"
+
 type Plan struct {
 	Version   int          `json:"version"`
 	Toolchain string       `json:"toolchain"`
 	Actions   []ActionSpec `json:"actions"`
+}
+
+// Identity names the exact plan a checkpoint belongs to. It binds the
+// toolchain and every action in graph order, so reordering the source array
+// or renaming a plan file never changes the identity of a plan whose graph is
+// unchanged. Semantically equivalent spellings are normalized first: actions
+// are ordered by id, declarations and dependencies by name, and defaulted
+// fields are filled in. It does not bind captured inputs; the checkpoint
+// stores those separately so a resumed run can refuse to continue against a
+// different tree.
+func (p Plan) Identity() (contract.Digest, error) {
+	graph, err := p.Graph()
+	if err != nil {
+		return "", err
+	}
+	ordered := make([]ActionSpec, 0, len(graph.Order))
+	for _, id := range graph.Order {
+		action := graph.Actions[id]
+		action.Outputs = append([]OutputDeclaration{}, action.Outputs...)
+		sort.Slice(action.Outputs, func(i, j int) bool { return action.Outputs[i].Path < action.Outputs[j].Path })
+		action.DependsOn = append([]string{}, action.DependsOn...)
+		sort.Strings(action.DependsOn)
+		if action.WorkDir == "" {
+			action.WorkDir = "."
+		}
+		if action.TimeoutMS == 0 {
+			action.TimeoutMS = DefaultTimeout
+		}
+		if action.Env == nil {
+			action.Env = map[string]string{}
+		}
+		ordered = append(ordered, action)
+	}
+	canonical := struct {
+		Version   int          `json:"version"`
+		Toolchain string       `json:"toolchain"`
+		Actions   []ActionSpec `json:"actions"`
+	}{Version: p.Version, Toolchain: p.Toolchain, Actions: ordered}
+	data, err := contract.Marshal(canonical)
+	if err != nil {
+		return "", err
+	}
+	return contract.DomainSum(planDomain, data), nil
 }
 
 type Graph struct {

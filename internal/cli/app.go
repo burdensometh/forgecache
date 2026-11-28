@@ -25,6 +25,8 @@ Commands:
   pin       Retain one or more tree or manifest roots until expiry
   unpin     Remove a durable pin
   leases    List durable and execution leases
+  checkpoints List named plan checkpoints and their action progress
+  checkpoint-clear Forget one named checkpoint without touching cached actions
   collect   Reconcile retention policy and reclaim unreferenced objects
   audit     Inspect store integrity and reference density
 
@@ -40,17 +42,19 @@ type app struct {
 type handler func(app, []string) error
 
 var commands = map[string]handler{
-	"config":   runConfig,
-	"run":      runPlan,
-	"bind":     runBind,
-	"snapshot": runSnapshot,
-	"inspect":  runInspect,
-	"restore":  runRestore,
-	"pin":      runPin,
-	"unpin":    runUnpin,
-	"leases":   runLeases,
-	"collect":  runCollect,
-	"audit":    runAudit,
+	"config":           runConfig,
+	"run":              runPlan,
+	"bind":             runBind,
+	"snapshot":         runSnapshot,
+	"inspect":          runInspect,
+	"restore":          runRestore,
+	"pin":              runPin,
+	"unpin":            runUnpin,
+	"leases":           runLeases,
+	"checkpoints":      runCheckpoints,
+	"checkpoint-clear": runCheckpointClear,
+	"collect":          runCollect,
+	"audit":            runAudit,
 }
 
 type usageError struct {

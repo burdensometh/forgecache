@@ -23,6 +23,7 @@ type AuditReport struct {
 	InvalidActions      int                `json:"invalid_actions"`
 	InactiveLeases      int                `json:"inactive_leases"`
 	InvalidLeases       int                `json:"invalid_leases"`
+	InvalidCheckpoints  int                `json:"invalid_checkpoints"`
 	OrphanObjects       int                `json:"orphan_objects"`
 	OrphanBytes         int64              `json:"orphan_bytes"`
 	UnattributedObjects int                `json:"unattributed_objects"`
@@ -59,6 +60,9 @@ func (m Manager) AuditWith(ctx context.Context, options AuditOptions) (AuditRepo
 			return err
 		}
 		if err := auditActions(tx, markers, owned, &report); err != nil {
+			return err
+		}
+		if err := auditCheckpoints(tx, markers, owned, &report); err != nil {
 			return err
 		}
 		return auditObjects(tx, markers, owned, &report)
@@ -142,6 +146,46 @@ func auditActions(tx *cache.Tx, markers *closure, owned *owners, report *AuditRe
 		owned.add(Owner{Kind: "action", ID: string(entry.Key)}, refs)
 		return nil
 	})
+}
+
+func auditCheckpoints(tx *cache.Tx, markers *closure, owned *owners, report *AuditReport) error {
+	checkpoints, err := tx.Checkpoints()
+	if err != nil {
+		if cache.Repairable(err) {
+			report.InvalidCheckpoints++
+			report.note("checkpoint", "", err)
+			owned.complete = false
+			return nil
+		}
+		return err
+	}
+	for _, checkpoint := range checkpoints {
+		refs, err := markers.reach(checkpointRefsOf(checkpoint))
+		if err != nil {
+			if !cache.Repairable(err) {
+				return err
+			}
+			report.InvalidCheckpoints++
+			report.note("checkpoint", checkpoint.Name, err)
+			refs = markers.knownReach(checkpointRefsOf(checkpoint))
+			owned.complete = false
+		}
+		owned.add(Owner{Kind: "checkpoint", ID: checkpoint.Name}, refs)
+	}
+	return nil
+}
+
+func checkpointRefsOf(checkpoint cache.Checkpoint) []cache.Ref {
+	var roots []cache.Ref
+	for _, tree := range checkpoint.Trees {
+		roots = append(roots, cache.Ref{Kind: cache.Tree, Digest: tree.Tree})
+	}
+	for _, action := range checkpoint.Actions {
+		if cache.CheckpointSuccess(action.Status) {
+			roots = append(roots, cache.Ref{Kind: cache.Manifest, Digest: action.Manifest})
+		}
+	}
+	return roots
 }
 
 func auditObjects(tx *cache.Tx, markers *closure, owned *owners, report *AuditReport) error {

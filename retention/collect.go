@@ -116,6 +116,21 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 		mergeReachable(reachable, refs)
 	}
 
+	// Unfinished or resumable checkpoints retain their captured inputs and
+	// completed results, so an interrupted plan can be picked up rather than
+	// silently rebuilt after collection.
+	checkpointRefs, err := checkpointRoots(tx)
+	if err != nil {
+		return nil, err
+	}
+	if len(checkpointRefs) > 0 {
+		refs, err := markers.reach(checkpointRefs)
+		if err != nil {
+			return nil, fmt.Errorf("checkpoint roots: %w", err)
+		}
+		mergeReachable(reachable, refs)
+	}
+
 	var actions []actionRoot
 	err = tx.Actions(func(entry cache.IndexEntry) error {
 		total.Actions++

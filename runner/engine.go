@@ -46,6 +46,13 @@ type Request struct {
 	Source      string
 	Destination string
 	Jobs        int
+	// Checkpoint names a durable, cross-process progress record. When set,
+	// re-running with the same name resumes the plan instead of starting over.
+	// An existing checkpoint whose plan identity or captured input trees differ
+	// is rejected rather than continued or overwritten.
+	Checkpoint string
+	// Reset discards an existing checkpoint with this name before running.
+	Reset bool
 }
 
 type ActionReceipt struct {
@@ -62,6 +69,7 @@ type ActionReceipt struct {
 	Stage        string          `json:"stage,omitempty"`
 	Error        string          `json:"error,omitempty"`
 	BlockedBy    []string        `json:"blocked_by,omitempty"`
+	Reused       bool            `json:"reused,omitempty"`
 }
 
 const (
@@ -72,15 +80,24 @@ const (
 	StatusCanceled = "canceled"
 )
 
+type CheckpointReceipt struct {
+	Name      string          `json:"name"`
+	Plan      contract.Digest `json:"plan"`
+	Resumed   bool            `json:"resumed"`
+	CreatedNS int64           `json:"created_ns"`
+	Complete  bool            `json:"complete"`
+}
+
 type Receipt struct {
-	Version    int             `json:"version"`
-	Status     string          `json:"status"`
-	Actions    []ActionReceipt `json:"actions"`
-	Processes  int             `json:"processes"`
-	CacheHits  int             `json:"cache_hits"`
-	InputTrees int             `json:"input_trees"`
-	Published  bool            `json:"published"`
-	Error      string          `json:"error,omitempty"`
+	Version    int                `json:"version"`
+	Status     string             `json:"status"`
+	Actions    []ActionReceipt    `json:"actions"`
+	Processes  int                `json:"processes"`
+	CacheHits  int                `json:"cache_hits"`
+	InputTrees int                `json:"input_trees"`
+	Published  bool               `json:"published"`
+	Checkpoint *CheckpointReceipt `json:"checkpoint,omitempty"`
+	Error      string             `json:"error,omitempty"`
 }
 
 type snapshot struct {
@@ -106,6 +123,12 @@ func (e Engine) Run(ctx context.Context, req Request) (receipt Receipt, runErr e
 	if req.Jobs < 1 || req.Jobs > 128 {
 		return receipt, fmt.Errorf("jobs must be between 1 and 128")
 	}
+	if req.Checkpoint != "" && !contract.CheckpointName(req.Checkpoint) {
+		return receipt, fmt.Errorf("invalid checkpoint name %q", req.Checkpoint)
+	}
+	if req.Reset && req.Checkpoint == "" {
+		return receipt, fmt.Errorf("reset requires a checkpoint name")
+	}
 	if err := e.preparePaths(&req); err != nil {
 		return receipt, err
 	}
@@ -114,6 +137,14 @@ func (e Engine) Run(ctx context.Context, req Request) (receipt Receipt, runErr e
 		return receipt, err
 	}
 	defer source.Close()
+	var unlock func()
+	if req.Checkpoint != "" {
+		unlock, err = e.Store.LockCheckpoint(ctx, req.Checkpoint)
+		if err != nil {
+			return receipt, err
+		}
+		defer unlock()
+	}
 	manager := retention.Manager{Store: e.Store, Now: e.Now}
 	guard, err := manager.Begin(ctx)
 	if err != nil {
@@ -133,7 +164,21 @@ func (e Engine) Run(ctx context.Context, req Request) (receipt Receipt, runErr e
 			receipt.InputTrees++
 		}
 	}
-	outcomes := e.schedule(ctx, req, graph, snapshots, guard)
+	var checkpoint *checkpointState
+	if req.Checkpoint != "" {
+		state, resumed, err := e.beginCheckpoint(ctx, req, graph, snapshots, guard)
+		if err != nil {
+			return receipt, err
+		}
+		checkpoint = state
+		receipt.Checkpoint = &CheckpointReceipt{
+			Name: req.Checkpoint, Plan: state.plan, Resumed: resumed, CreatedNS: state.record.CreatedNS,
+		}
+	}
+	outcomes, err := e.schedule(ctx, req, graph, snapshots, checkpoint, guard)
+	if err != nil {
+		return receipt, fmt.Errorf("record checkpoint progress: %w", err)
+	}
 	failed := 0
 	for _, id := range graph.Order {
 		result := outcomes[id].receipt
@@ -151,6 +196,12 @@ func (e Engine) Run(ctx context.Context, req Request) (receipt Receipt, runErr e
 	if err := ctx.Err(); err != nil {
 		receipt.Status = StatusCanceled
 		return receipt, err
+	}
+	if checkpoint != nil {
+		if err := checkpoint.finish(ctx, failed == 0); err != nil {
+			return receipt, err
+		}
+		receipt.Checkpoint.Complete = failed == 0
 	}
 	if failed > 0 {
 		return receipt, fmt.Errorf("%d of %d actions did not complete successfully", failed, len(graph.Order))

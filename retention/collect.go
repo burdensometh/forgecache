@@ -147,9 +147,25 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 			mergeReachable(reachable, action.reach)
 		}
 	}
+	// Snapshot the object set before classifying it. Grace roots have to be
+	// resolved first: a tree or manifest may itself be young while sharing
+	// blobs with older, already-evicted records. Those blobs must survive with
+	// the record that still refers to them.
+	var objects []cache.Object
 	err = tx.Objects(func(object cache.Object) error {
 		total.Objects++
 		total.Bytes += object.Bytes
+		objects = append(objects, object)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	protected, err := protectGraceRoots(markers, objects, reachable, now, policy)
+	if err != nil {
+		return nil, err
+	}
+	for _, object := range objects {
 		owners := reachable[object.Ref]
 		switch {
 		case owners > 0:
@@ -159,7 +175,7 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 				total.Shared++
 				total.SharedBytes += object.Bytes
 			}
-		case policy.OrphanGrace > 0 && object.Modified.After(now.Add(-policy.OrphanGrace)):
+		case protected[object.Ref] || withinGrace(object, now, policy):
 			total.GraceObjects++
 		default:
 			plan = append(plan, candidate{
@@ -170,9 +186,45 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 				},
 			})
 		}
-		return nil
-	})
-	return plan, err
+	}
+	return plan, nil
+}
+
+// protectGraceRoots marks the full closure of trees and manifests that are
+// still inside the orphan grace window. Their own age only proves that the
+// record was written recently; blobs are content addressed and may be older
+// than the record that now depends on them.
+func protectGraceRoots(markers *closure, objects []cache.Object, reachable map[cache.Ref]int, now time.Time, policy Policy) (map[cache.Ref]bool, error) {
+	protected := make(map[cache.Ref]bool)
+	if policy.OrphanGrace <= 0 {
+		return protected, nil
+	}
+	for _, object := range objects {
+		if object.Ref.Kind != cache.Tree && object.Ref.Kind != cache.Manifest {
+			continue
+		}
+		if !withinGrace(object, now, policy) || reachable[object.Ref] > 0 {
+			continue
+		}
+		refs, err := markers.reach([]cache.Ref{object.Ref})
+		if err != nil {
+			if !cache.Repairable(err) {
+				return nil, fmt.Errorf("grace root %s: %w", object.Ref, err)
+			}
+			// Keep whatever the record declares. A damaged grace root cannot
+			// be restored completely, but protecting known references is
+			// harmless because collection only ever removes unreachable bytes.
+			refs = markers.knownReach([]cache.Ref{object.Ref})
+		}
+		for ref := range refs {
+			protected[ref] = true
+		}
+	}
+	return protected, nil
+}
+
+func withinGrace(object cache.Object, now time.Time, policy Policy) bool {
+	return policy.OrphanGrace > 0 && object.Modified.After(now.Add(-policy.OrphanGrace))
 }
 
 func inspectAction(tx *cache.Tx, entry cache.IndexEntry, markers *closure, now time.Time, policy Policy) (string, map[cache.Ref]bool, error) {

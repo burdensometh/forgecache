@@ -2,13 +2,18 @@ package runner_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"forgecache/cache"
+	"forgecache/inputs"
+	"forgecache/outputs"
 	"forgecache/retention"
 	"forgecache/runner"
 	"forgecache/spec"
@@ -183,4 +188,165 @@ func TestCollectionCanEvictIndexWhileDependencyOutputsAreLeased(t *testing.T) {
 	}
 	verifyFile(t, filepath.Join(req.Destination, "first", "output"), "payload")
 	verifyFile(t, filepath.Join(req.Destination, "second", "result"), "payload")
+}
+
+// A tree or manifest written inside the grace window can share blobs with an
+// older evicted record. Those blobs carry the old modification time and must
+// still survive, otherwise the young record would be retained but incomplete.
+func TestGraceWindowRetainsClosureOfFreshRecords(t *testing.T) {
+	h := newHabitat(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+
+	// Stage an old orphan blob, then age it past the grace window on disk.
+	payload := "shared payload\n"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	old := filepath.Join(h.store.Root(), "blobs", digest[:2], digest[2:])
+	if err := os.MkdirAll(filepath.Dir(old), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stale := now.Add(-2 * time.Hour)
+	if err := os.Chtimes(old, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	// A fresh tree and manifest both reference that old blob.
+	var tree inputs.Tree
+	var manifest outputs.Manifest
+	err := h.store.Update(ctx, func(tx *cache.Tx) error {
+		blob, size, err := tx.PutBlob(strings.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		treeRef, err := tx.PutTree(inputs.Tree{Version: 1, Files: []inputs.File{{Path: "input", Blob: blob, Size: size}}})
+		if err != nil {
+			return err
+		}
+		manifestRef, err := tx.PutManifest(outputs.Manifest{
+			Version: 1, Declarations: []spec.OutputDeclaration{out("output")},
+			Entries: []outputs.Entry{{Path: "output", Kind: spec.OutputFile, Blob: blob, Size: size}},
+		})
+		if err != nil {
+			return err
+		}
+		tree, err = tx.LoadTree(treeRef.Digest)
+		if err != nil {
+			return err
+		}
+		manifest, err = tx.LoadManifest(manifestRef.Digest)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager := retention.Manager{Store: h.store, Now: func() time.Time { return now }}
+	report, err := manager.Collect(ctx, retention.Policy{MaxActions: 0, OrphanGrace: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, deletion := range report.Applied {
+		if deletion.Kind == "blob" {
+			t.Fatalf("grace window removed a shared blob: %+v", report)
+		}
+	}
+	// Both fresh records must still be inspectable and restorable.
+	treeOut := filepath.Join(h.root, "tree-out")
+	if err := inputs.Checkout(ctx, tree, treeOut, h.store.Reader(ctx)); err != nil {
+		t.Fatalf("tree not restorable: %v", err)
+	}
+	verifyFile(t, filepath.Join(treeOut, "input"), payload)
+	manifestOut := filepath.Join(h.root, "manifest-out")
+	if err := outputs.Materialize(ctx, manifest, manifestOut, h.store.Reader(ctx)); err != nil {
+		t.Fatalf("manifest not restorable: %v", err)
+	}
+	verifyFile(t, filepath.Join(manifestOut, "output"), payload)
+
+	// Once the records themselves age past grace the blob may be reclaimed,
+	// and a repeat run must not report it again after it is gone.
+	later := now.Add(2 * time.Hour)
+	manager.Now = func() time.Time { return later }
+	aged, err := manager.Collect(ctx, retention.Policy{MaxActions: 0, OrphanGrace: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobsRemoved := 0
+	for _, deletion := range aged.Applied {
+		if deletion.Kind == "blob" {
+			blobsRemoved++
+		}
+	}
+	if blobsRemoved != 1 {
+		t.Fatalf("aged grace should reclaim the blob once: %+v", aged)
+	}
+	again, err := manager.Collect(ctx, retention.Policy{MaxActions: 0, OrphanGrace: time.Hour})
+	if err != nil || len(again.Applied) != 0 {
+		t.Fatalf("repeat run reported removed objects: %+v: %v", again, err)
+	}
+}
+
+func TestGraceDryRunMatchesApply(t *testing.T) {
+	h := newHabitat(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	stale := now.Add(-2 * time.Hour)
+
+	// Write an old blob that stays orphaned, plus a fresh tree that references
+	// a different old blob. Only the truly unreferenced, aged blob may go.
+	orphan := "orphan\n"
+	shared := "shared\n"
+	addOldBlob := func(payload string) string {
+		t.Helper()
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+		path := filepath.Join(h.store.Root(), "blobs", digest[:2], digest[2:])
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stale, stale); err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	orphanDigest := addOldBlob(orphan)
+	sharedDigest := addOldBlob(shared)
+	if err := h.store.Update(ctx, func(tx *cache.Tx) error {
+		blob, size, err := tx.PutBlob(strings.NewReader(shared))
+		if err != nil {
+			return err
+		}
+		_, err = tx.PutTree(inputs.Tree{Version: 1, Files: []inputs.File{{Path: "input", Blob: blob, Size: size}}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manager := retention.Manager{Store: h.store, Now: func() time.Time { return now }}
+	policy := retention.Policy{MaxActions: 0, OrphanGrace: time.Hour}
+	preview, err := manager.Collect(ctx, retention.Policy{
+		MaxActions: policy.MaxActions, OrphanGrace: policy.OrphanGrace, DryRun: true,
+	})
+	if err != nil || len(preview.Planned) != 1 || preview.Planned[0].ID != orphanDigest {
+		t.Fatalf("dry-run should plan only the aged orphan: %+v: %v", preview, err)
+	}
+	applied, err := manager.Collect(ctx, policy)
+	if err != nil || len(applied.Applied) != 1 || applied.Applied[0].ID != orphanDigest {
+		t.Fatalf("apply should match the preview: %+v: %v", applied, err)
+	}
+	// The aged blob backing the fresh tree must survive, so the tree stays
+	// fully restorable. A repeat run must not report the already-deleted blob.
+	sharedPath := filepath.Join(h.store.Root(), "blobs", sharedDigest[:2], sharedDigest[2:])
+	if _, err := os.Stat(sharedPath); err != nil {
+		t.Fatalf("grace-protected blob was reclaimed: %v", err)
+	}
+	again, err := manager.Collect(ctx, retention.Policy{
+		MaxActions: policy.MaxActions, OrphanGrace: policy.OrphanGrace, DryRun: true,
+	})
+	if err != nil || len(again.Planned) != 0 {
+		t.Fatalf("repeat run reported a removed object: %+v: %v", again, err)
+	}
 }

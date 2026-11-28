@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,29 +14,77 @@ import (
 
 const MaxLogBytes = 64 << 10
 
-type Log struct {
+// Action index record layouts. RecordV1 embeds captured logs in the index
+// entry; RecordV2 references independent log objects. Both remain readable.
+const (
+	RecordV1 = 1
+	RecordV2 = 2
+)
+
+// CapturedLog is the bounded prefix of one output stream of an action.
+type CapturedLog struct {
 	Bytes     []byte `json:"bytes"`
 	Truncated bool   `json:"truncated"`
 }
 
+func (l CapturedLog) validate() error {
+	if len(l.Bytes) > MaxLogBytes || l.Bytes == nil || l.Truncated && len(l.Bytes) != MaxLogBytes {
+		return fmt.Errorf("invalid cache log")
+	}
+	return nil
+}
+
+// CacheRecord is the resolved in-memory form of an action index entry. Its
+// logs always carry their captured bytes; Version records the on-disk layout
+// the entry was decoded from or is published with.
 type CacheRecord struct {
 	Version   int              `json:"version"`
 	Key       spec.ActionKey   `json:"key"`
 	Action    spec.BoundAction `json:"action"`
 	Manifest  contract.Digest  `json:"manifest"`
 	CreatedNS int64            `json:"created_ns"`
-	Stdout    Log              `json:"stdout"`
-	Stderr    Log              `json:"stderr"`
+	Stdout    CapturedLog      `json:"stdout"`
+	Stderr    CapturedLog      `json:"stderr"`
+}
+
+// recordV2 is the current on-disk index layout: each captured log is an
+// independent content-addressed object and the entry carries references.
+type recordV2 struct {
+	Version   int              `json:"version"`
+	Key       spec.ActionKey   `json:"key"`
+	Action    spec.BoundAction `json:"action"`
+	Manifest  contract.Digest  `json:"manifest"`
+	CreatedNS int64            `json:"created_ns"`
+	Stdout    logRef           `json:"stdout"`
+	Stderr    logRef           `json:"stderr"`
+}
+
+// logRef names a log object by content address, size and truncation flag.
+type logRef struct {
+	Digest    contract.Digest `json:"digest"`
+	Size      int64           `json:"size"`
+	Truncated bool            `json:"truncated"`
+}
+
+func (r logRef) validate() error {
+	if !r.Digest.Valid() || r.Size < 0 || r.Size > MaxLogBytes || r.Truncated && r.Size != MaxLogBytes {
+		return fmt.Errorf("invalid log reference")
+	}
+	return nil
 }
 
 func (r CacheRecord) Validate() error {
-	if r.Version != contract.Version || !r.Key.Valid() || !r.Manifest.Valid() || r.CreatedNS <= 0 {
-		return fmt.Errorf("invalid cache record version, digest or creation timestamp")
+	if r.Version != RecordV1 && r.Version != RecordV2 {
+		return fmt.Errorf("unsupported cache record version %d", r.Version)
 	}
-	for _, log := range []Log{r.Stdout, r.Stderr} {
-		if len(log.Bytes) > MaxLogBytes || log.Bytes == nil || log.Truncated && len(log.Bytes) != MaxLogBytes {
-			return fmt.Errorf("invalid cache log")
-		}
+	if !r.Key.Valid() || !r.Manifest.Valid() || r.CreatedNS <= 0 {
+		return fmt.Errorf("invalid cache record digest or creation timestamp")
+	}
+	if err := r.Stdout.validate(); err != nil {
+		return err
+	}
+	if err := r.Stderr.validate(); err != nil {
+		return err
 	}
 	key, err := r.Action.Key()
 	if err != nil {
@@ -47,15 +96,30 @@ func (r CacheRecord) Validate() error {
 	return nil
 }
 
+// DecodeV1 reads the legacy index layout with embedded logs.
 func DecodeV1(data []byte) (CacheRecord, error) {
 	var record CacheRecord
 	if err := contract.Canonical(data, &record); err != nil {
 		return CacheRecord{}, err
 	}
+	if record.Version != RecordV1 {
+		return CacheRecord{}, contract.Corrupt("unsupported cache record version %d", record.Version)
+	}
 	if err := record.Validate(); err != nil {
 		return CacheRecord{}, fmt.Errorf("%w: %w", contract.ErrCorrupt, err)
 	}
 	return record, nil
+}
+
+// EncodeV1 renders a record in the legacy embedded-log layout. It exists to
+// author and verify fixtures for the still-supported v1 read path.
+func EncodeV1(record CacheRecord) ([]byte, error) {
+	legacy := record
+	legacy.Version = RecordV1
+	if err := legacy.Validate(); err != nil {
+		return nil, err
+	}
+	return contract.Marshal(legacy)
 }
 
 func (r CacheRecord) Roots() []Ref {
@@ -65,6 +129,12 @@ func (r CacheRecord) Roots() []Ref {
 	}
 	for _, dep := range r.Action.Dependencies {
 		roots = append(roots, Ref{Kind: Manifest, Digest: dep.Manifest})
+	}
+	if r.Version >= RecordV2 {
+		roots = append(roots,
+			Ref{Kind: Log, Digest: LogDigest(r.Stdout.Bytes)},
+			Ref{Kind: Log, Digest: LogDigest(r.Stderr.Bytes)},
+		)
 	}
 	return roots
 }
@@ -84,13 +154,55 @@ func (tx *Tx) LoadAction(key spec.ActionKey) (CacheRecord, error) {
 	if err != nil {
 		return CacheRecord{}, err
 	}
-	record, err := DecodeV1(data)
+	record, err := tx.decodeRecord(data)
 	if err == nil && record.Key != key {
 		err = contract.Corrupt("index path %s does not match action identity %s", key, record.Key)
 	}
 	return record, err
 }
 
+func (tx *Tx) decodeRecord(data []byte) (CacheRecord, error) {
+	var probe struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return CacheRecord{}, fmt.Errorf("%w: %w", contract.ErrCorrupt, err)
+	}
+	switch probe.Version {
+	case RecordV1:
+		return DecodeV1(data)
+	case RecordV2:
+		return tx.decodeV2(data)
+	default:
+		return CacheRecord{}, contract.Corrupt("unsupported cache record version %d", probe.Version)
+	}
+}
+
+func (tx *Tx) decodeV2(data []byte) (CacheRecord, error) {
+	var wire recordV2
+	if err := contract.Canonical(data, &wire); err != nil {
+		return CacheRecord{}, err
+	}
+	record := CacheRecord{
+		Version: RecordV2, Key: wire.Key, Action: wire.Action,
+		Manifest: wire.Manifest, CreatedNS: wire.CreatedNS,
+	}
+	var err error
+	if record.Stdout, err = tx.loadLog(wire.Stdout); err != nil {
+		return CacheRecord{}, err
+	}
+	if record.Stderr, err = tx.loadLog(wire.Stderr); err != nil {
+		return CacheRecord{}, err
+	}
+	if err := record.Validate(); err != nil {
+		return CacheRecord{}, fmt.Errorf("%w: %w", contract.ErrCorrupt, err)
+	}
+	return record, nil
+}
+
+// Publish stores the record's logs as independent objects and only then
+// publishes the index entry naming them. A record whose logs cannot be
+// persisted completely is never published.
 func (tx *Tx) Publish(record CacheRecord) error {
 	if err := tx.check(true); err != nil {
 		return err
@@ -98,10 +210,23 @@ func (tx *Tx) Publish(record CacheRecord) error {
 	if err := record.Validate(); err != nil {
 		return err
 	}
+	stdout, err := tx.putLog(record.Stdout.Bytes)
+	if err != nil {
+		return err
+	}
+	stderr, err := tx.putLog(record.Stderr.Bytes)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.CheckResult(record, false); err != nil {
 		return err
 	}
-	data, err := contract.Marshal(record)
+	data, err := contract.Marshal(recordV2{
+		Version: RecordV2, Key: record.Key, Action: record.Action, Manifest: record.Manifest,
+		CreatedNS: record.CreatedNS,
+		Stdout:    logRef{Digest: stdout, Size: int64(len(record.Stdout.Bytes)), Truncated: record.Stdout.Truncated},
+		Stderr:    logRef{Digest: stderr, Size: int64(len(record.Stderr.Bytes)), Truncated: record.Stderr.Truncated},
+	})
 	if err != nil {
 		return err
 	}

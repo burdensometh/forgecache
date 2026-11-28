@@ -30,7 +30,7 @@ func (tx *Tx) PruneStaging() (StagingReport, error) {
 			return report, err
 		}
 	}
-	for _, base := range []string{"actions", "trees", "manifests"} {
+	for _, base := range []string{"actions", "trees", "manifests", "logs"} {
 		path := tx.store.path(base)
 		buckets, err := os.ReadDir(path)
 		if err != nil {

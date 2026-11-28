@@ -71,6 +71,12 @@ func TestWriteV1Fixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fixtures represent v1 records that predate independent log objects:
+	// rewrite the index in the legacy embedded layout and drop the objects.
+	downgradeRecordToV1(t, store, node.Key)
+	if err := os.RemoveAll(filepath.Join(store.Root(), "logs")); err != nil {
+		t.Fatal(err)
+	}
 	data, err := json.MarshalIndent(v1Fixture{
 		Action: node.Key, Tree: node.Tree, Manifest: node.Manifest, CreatedNS: v1Clock().UnixNano(), Pin: pin,
 	}, "", "  ")
@@ -82,6 +88,38 @@ func TestWriteV1Fixture(t *testing.T) {
 	}
 	// The fixtures represent v1 records that predate the store marker.
 	if err := os.Remove(filepath.Join(store.Root(), "format")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+// downgradeRecordToV1 rewrites an action index entry in the legacy embedded
+// log layout and removes the independent log objects, mimicking a store
+// written before logs became objects of their own.
+func downgradeRecordToV1(t *testing.T, store *cache.Store, key spec.ActionKey) {
+	t.Helper()
+	err := store.Update(context.Background(), func(tx *cache.Tx) error {
+		record, err := tx.LoadAction(key)
+		if err != nil {
+			return err
+		}
+		legacy, err := cache.EncodeV1(record)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(store.Root(), "actions", string(key[:2]), string(key[2:]))
+		if err := contract.WriteFile(path, legacy, 0600); err != nil {
+			return err
+		}
+		for _, ref := range record.Roots() {
+			if ref.Kind == cache.Log {
+				if err := tx.DeleteObject(ref); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -155,7 +193,7 @@ func TestV1LegacyFixtureReadWrite(t *testing.T) {
 	}
 	storeRecord := filepath.Join("actions", string(expected.Action[:2]), string(expected.Action[2:]))
 	recordPath := filepath.Join(storeDir, storeRecord)
-	oldBytes, err := os.ReadFile(recordPath)
+	legacyBytes, err := os.ReadFile(recordPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,9 +208,49 @@ func TestV1LegacyFixtureReadWrite(t *testing.T) {
 	if err != nil || cold.Processes != 1 || cold.Actions[0].Manifest != expected.Manifest {
 		t.Fatalf("v1 write %+v: %v", cold, err)
 	}
+	// New executions publish the current record layout with independent log
+	// objects rather than rewriting the legacy embedded form.
 	newBytes, err := os.ReadFile(recordPath)
-	if err != nil || !bytes.Equal(oldBytes, newBytes) {
-		t.Fatalf("v1 index did not round-trip byte for byte: %v\nold: %s\nnew: %s", err, oldBytes, newBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(legacyBytes, newBytes) {
+		t.Fatalf("rewritten index unexpectedly kept the legacy layout: %s", newBytes)
+	}
+	err = store.View(ctx, func(tx *cache.Tx) error {
+		record, err := tx.LoadAction(expected.Action)
+		if err != nil {
+			return err
+		}
+		if record.Version != cache.RecordV2 || record.Manifest != expected.Manifest ||
+			record.CreatedNS != expected.CreatedNS {
+			t.Fatalf("rewritten record %+v", record)
+		}
+		if !reflect.DeepEqual(record.Stdout, *warm.Actions[0].Stdout) ||
+			!reflect.DeepEqual(record.Stderr, *warm.Actions[0].Stderr) {
+			t.Fatalf("rewritten record logs %+v %+v, v1 hit had %+v %+v",
+				record.Stdout, record.Stderr, warm.Actions[0].Stdout, warm.Actions[0].Stderr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The rewritten logs live as independent objects named by their content.
+	stdoutDigest := cache.LogDigest(warm.Actions[0].Stdout.Bytes)
+	if _, err := os.Stat(filepath.Join(storeDir, "logs", string(stdoutDigest[:2]), string(stdoutDigest[2:]))); err != nil {
+		t.Fatalf("log object missing: %v", err)
+	}
+	// A hit on the current layout returns the same log bytes and truncation
+	// meaning as the legacy v1 hit.
+	request.Destination = filepath.Join(root, "warm-current")
+	current, err := engine.Run(ctx, request)
+	if err != nil || current.Processes != 0 || current.CacheHits != 1 {
+		t.Fatalf("current layout lookup %+v: %v", current, err)
+	}
+	if !reflect.DeepEqual(current.Actions[0].Stdout, warm.Actions[0].Stdout) ||
+		!reflect.DeepEqual(current.Actions[0].Stderr, warm.Actions[0].Stderr) {
+		t.Fatalf("legacy and current hits disagree: %+v / %+v", warm.Actions[0], current.Actions[0])
 	}
 	warmFiles, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {

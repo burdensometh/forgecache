@@ -11,7 +11,6 @@ import (
 
 	"forgecache/cache"
 	"forgecache/inputs"
-	"forgecache/internal/contract"
 	"forgecache/outputs"
 	"forgecache/retention"
 	"forgecache/spec"
@@ -134,8 +133,8 @@ func BenchmarkRetentionScan(b *testing.B) {
 				return err
 			}
 			err = tx.Publish(cache.CacheRecord{
-				Version: contract.Version, Key: key, Action: bound, Manifest: manifest.Digest, CreatedNS: now.UnixNano(),
-				Stdout: cache.Log{Bytes: []byte{}}, Stderr: cache.Log{Bytes: []byte{}},
+				Version: cache.RecordV2, Key: key, Action: bound, Manifest: manifest.Digest, CreatedNS: now.UnixNano(),
+				Stdout: cache.CapturedLog{Bytes: []byte{}}, Stderr: cache.CapturedLog{Bytes: []byte{}},
 			})
 			if err != nil {
 				return err
@@ -151,7 +150,7 @@ func BenchmarkRetentionScan(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		report, err := manager.Collect(ctx, retention.Policy{MaxActions: count - 1, DryRun: true})
-		if err != nil || len(report.Planned) != 1 || report.Observed.Shared != 3 {
+		if err != nil || len(report.Planned) != 1 || report.Observed.Shared != 4 {
 			b.Fatalf("retention scan %+v: %v", report, err)
 		}
 	}

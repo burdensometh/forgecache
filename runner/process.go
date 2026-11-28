@@ -26,14 +26,14 @@ const (
 )
 
 type ProcessResult struct {
-	Started    bool         `json:"started"`
-	State      ProcessState `json:"state"`
-	ExitCode   *int         `json:"exit_code,omitempty"`
-	Signal     string       `json:"signal,omitempty"`
-	DurationNS int64        `json:"duration_ns"`
-	Stdout     cache.Log    `json:"stdout"`
-	Stderr     cache.Log    `json:"stderr"`
-	Detail     string       `json:"detail,omitempty"`
+	Started    bool              `json:"started"`
+	State      ProcessState      `json:"state"`
+	ExitCode   *int              `json:"exit_code,omitempty"`
+	Signal     string            `json:"signal,omitempty"`
+	DurationNS int64             `json:"duration_ns"`
+	Stdout     cache.CapturedLog `json:"stdout"`
+	Stderr     cache.CapturedLog `json:"stderr"`
+	Detail     string            `json:"detail,omitempty"`
 }
 
 func (r ProcessResult) Successful() bool {
@@ -79,8 +79,8 @@ func (p *prefixLog) Write(data []byte) (int, error) {
 	return count, nil
 }
 
-func (p *prefixLog) result() cache.Log {
-	return cache.Log{Bytes: p.bytes, Truncated: p.truncated}
+func (p *prefixLog) result() cache.CapturedLog {
+	return cache.CapturedLog{Bytes: p.bytes, Truncated: p.truncated}
 }
 
 type LinuxProcess struct {

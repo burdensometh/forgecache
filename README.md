@@ -61,7 +61,7 @@ go test ./runner -run '^$' -bench . -benchmem -benchtime=300ms -count=3
 | `inputs/` | `Capture` 与 `Checkout` 管理显式文件树，`Tree.Encode` 与 `DecodeV1` 固定格式 |
 | `runner/` | `Engine.Run`、`schedule`、`LinuxProcess.Run` 生成进程与动作回执 |
 | `outputs/` | `Collect` 校验产物，`Materialize` 按清单重建字节与执行位 |
-| `cache/` | `Store.View`、`Store.Update`、`Tx.Publish`、`Tx.CheckResult` 管理 CAS 和索引 |
+| `cache/` | `Store.View`、`Store.Update`、`Tx.Publish`、`Tx.CheckResult` 管理 CAS、日志对象和索引 |
 | `retention/` | `Manager.Begin`、`Manager.Pin`、`Manager.Collect`、`Manager.AuditWith` 管理保活和对账 |
 
-[FORMAT.md](FORMAT.md) 描述磁盘格式和发布顺序。[testdata/v1](testdata/v1) 提供从原生执行链得到的存量 store 样本。原生测试使用样本副本验证历史读、零子进程命中、重建及逐字节索引写回。执行器可注入时钟和进程实现，在树签出、进程退出、产物入库、索引发布边界提供错误探针。回收器提供删除前探针，用来中断实际逐项提交并验证重启后的安全重扫。
+[FORMAT.md](FORMAT.md) 描述磁盘格式和发布顺序。[testdata/v1](testdata/v1) 提供从原生执行链得到的存量 store 样本。原生测试使用样本副本验证历史读、零子进程命中、当前格式重写，以及新旧布局命中返回相同的日志字节与截断标志。执行器可注入时钟和进程实现，在树签出、进程退出、产物入库、索引发布边界提供错误探针。回收器提供删除前探针，用来中断实际逐项提交并验证重启后的安全重扫。

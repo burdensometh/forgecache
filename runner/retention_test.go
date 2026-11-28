@@ -37,7 +37,7 @@ func TestRetentionSharedObjectsAndDurablePin(t *testing.T) {
 		t.Fatal(err)
 	}
 	density, err := manager.Audit(ctx, true)
-	if err != nil || !density.Healthy || density.ValidActions != 2 || density.Totals.Shared != 4 {
+	if err != nil || !density.Healthy || density.ValidActions != 2 || density.Totals.Shared != 5 {
 		t.Fatalf("density: %+v: %v", density, err)
 	}
 
@@ -47,7 +47,7 @@ func TestRetentionSharedObjectsAndDurablePin(t *testing.T) {
 	}
 	report, err := manager.Collect(ctx, retention.Policy{MaxActions: 1})
 	if err != nil || len(report.Applied) != 1 || report.Applied[0].Reason != "action-capacity" ||
-		report.Observed.Referenced != 4 {
+		report.Observed.Referenced != 5 {
 		t.Fatalf("evict first shared action: %+v: %v", report, err)
 	}
 	reopened := runner.Engine{Store: store, Scratch: h.engine.Scratch, Now: h.engine.Now}
@@ -60,7 +60,7 @@ func TestRetentionSharedObjectsAndDurablePin(t *testing.T) {
 		t.Fatalf("retained result: %+v: %v", warm, err)
 	}
 	report, err = manager.Collect(ctx, retention.Policy{MaxActions: 0})
-	if err != nil || len(report.Applied) != 3 || report.Observed.Referenced != 2 {
+	if err != nil || len(report.Applied) != 4 || report.Observed.Referenced != 2 {
 		t.Fatalf("pin retains just input: %+v: %v", report, err)
 	}
 	now = now.Add(time.Hour)
@@ -99,7 +99,7 @@ func TestCollectionCanRestartAfterCommittedDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed, err := collector.Collect(ctx, retention.Policy{MaxActions: 0})
-	if err != nil || resumed.Observed.Referenced != 2 || len(resumed.Applied) != 2 {
+	if err != nil || resumed.Observed.Referenced != 2 || len(resumed.Applied) != 3 {
 		t.Fatalf("resumed with new root: %+v: %v", resumed, err)
 	}
 }
@@ -122,6 +122,57 @@ func TestCollectionCleansOnlyKnownAbortedWrites(t *testing.T) {
 	verifyFile(t, other, "other")
 	if _, err := os.Stat(part); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("part survived: %v", err)
+	}
+}
+
+// A log object referenced by a live result lease survives collection; once
+// every result lets go of it, the regular orphan policy reclaims it.
+func TestLiveResultLeaseRetainsLogs(t *testing.T) {
+	h := newHabitat(t)
+	ctx := context.Background()
+	req := request(h.source, node("build", "printf log-line; printf artifact > result", out("result")))
+	run, err := h.engine.Run(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := run.Actions[0].Key
+	digest := cache.LogDigest([]byte("log-line"))
+	logPath := filepath.Join(h.store.Root(), "logs", string(digest[:2]), string(digest[2:]))
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("log object after publish: %v", err)
+	}
+	manager := retention.Manager{Store: h.store}
+	guard, err := manager.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = h.store.Update(ctx, func(tx *cache.Tx) error {
+		record, err := tx.LoadAction(key)
+		if err != nil {
+			return err
+		}
+		return guard.Keep(tx, record.Roots()...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The index entry can go while the live result keeps the log object.
+	report, err := manager.Collect(ctx, retention.Policy{MaxActions: 0})
+	if err != nil || len(report.Applied) != 1 || report.Applied[0].Kind != "action" {
+		t.Fatalf("collection with live result: %+v: %v", report, err)
+	}
+	verifyStoreMissing(t, h.store, key)
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("log of a live result was collected: %v", err)
+	}
+	if err := guard.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Collect(ctx, retention.Policy{MaxActions: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("log outlived every result: %v", err)
 	}
 }
 
@@ -164,7 +215,7 @@ func TestCollectionCanEvictIndexWhileDependencyOutputsAreLeased(t *testing.T) {
 	}
 	manager := retention.Manager{Store: h.store}
 	eviction, err := manager.Collect(ctx, retention.Policy{MaxActions: 0})
-	if err != nil || len(eviction.Applied) != 1 || eviction.Applied[0].Kind != "action" ||
+	if err != nil || len(eviction.Applied) != 2 || eviction.Applied[0].Kind != "action" ||
 		eviction.Observed.Referenced != 4 {
 		t.Fatalf("evict only the index during dependency use: %+v: %v", eviction, err)
 	}

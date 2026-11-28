@@ -305,7 +305,7 @@ func TestOverlappingRunAndCollection(t *testing.T) {
 		t.Fatalf("run after collection: %+v, %v", run, runErr)
 	}
 	report, err = manager.Collect(ctx, retention.Policy{MaxActions: 0})
-	if err != nil || report.Observed.ActiveLeases != 0 || len(report.Applied) != 4 {
+	if err != nil || report.Observed.ActiveLeases != 0 || len(report.Applied) != 5 {
 		t.Fatalf("collection after lease close: %+v, %v", report, err)
 	}
 }
@@ -381,5 +381,100 @@ func TestBoundedLogRoundTrip(t *testing.T) {
 	if err != nil || warm.CacheHits != 1 || warm.Actions[0].Stdout == nil || warm.Actions[0].Stderr == nil ||
 		!reflect.DeepEqual(*warm.Actions[0].Stdout, log) || string(warm.Actions[0].Stderr.Bytes) != "stderr" {
 		t.Fatalf("logs did not round trip: hits=%d, error=%v", warm.CacheHits, err)
+	}
+}
+
+func TestLegacyAndCurrentHitsReturnIdenticalLogs(t *testing.T) {
+	ctx := context.Background()
+	h := newHabitat(t)
+	work := node("logs", "head -c 70000 /dev/zero; printf stderr >&2")
+	req := request(h.source, work)
+	cold, err := h.engine.Run(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := cold.Actions[0].Process.Stdout, cold.Actions[0].Process.Stderr
+	if !stdout.Truncated || len(stderr.Bytes) == 0 {
+		t.Fatalf("fixture process logs %+v %+v", stdout, stderr)
+	}
+	warm, err := h.engine.Run(ctx, req)
+	if err != nil || warm.CacheHits != 1 ||
+		!reflect.DeepEqual(*warm.Actions[0].Stdout, stdout) || !reflect.DeepEqual(*warm.Actions[0].Stderr, stderr) {
+		t.Fatalf("current layout hit: %+v", warm)
+	}
+	// Rewrite the index in the legacy v1 layout with embedded logs. A hit on
+	// it must return the same bytes and truncation meaning as the v2 hit.
+	downgradeRecordToV1(t, h.store, cold.Actions[0].Key)
+	legacy, err := h.engine.Run(ctx, req)
+	if err != nil || legacy.Processes != 0 || legacy.CacheHits != 1 ||
+		!reflect.DeepEqual(*legacy.Actions[0].Stdout, stdout) ||
+		!reflect.DeepEqual(*legacy.Actions[0].Stderr, stderr) {
+		t.Fatalf("legacy layout hit: %+v, %v", legacy, err)
+	}
+}
+
+func TestBadLogIsNeverAHit(t *testing.T) {
+	for _, tamper := range []bool{true, false} {
+		t.Run(fmt.Sprint(tamper), func(t *testing.T) {
+			ctx := context.Background()
+			h := newHabitat(t)
+			req := request(h.source, node("copy", "printf log-line; printf artifact > result", out("result")))
+			first, err := h.engine.Run(ctx, req)
+			if err != nil || first.Processes != 1 {
+				t.Fatalf("first run: %+v: %v", first, err)
+			}
+			digest := cache.LogDigest([]byte("log-line"))
+			target := filepath.Join(h.store.Root(), "logs", string(digest[:2]), string(digest[2:]))
+			if tamper {
+				err = os.WriteFile(target, []byte("tampered"), 0600)
+			} else {
+				err = os.Remove(target)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Destination = filepath.Join(h.root, "repaired")
+			repaired, err := h.engine.Run(ctx, req)
+			if err != nil || repaired.Processes != 1 || repaired.CacheHits != 0 ||
+				repaired.Actions[0].Lookup != "invalid" || repaired.Actions[0].Key != first.Actions[0].Key {
+				t.Fatalf("repaired: %+v: %v", repaired, err)
+			}
+			verifyFile(t, filepath.Join(req.Destination, "copy", "result"), "artifact")
+			// The re-execution restored the log object, so the next run hits.
+			req.Destination = ""
+			again, err := h.engine.Run(ctx, req)
+			if err != nil || again.CacheHits != 1 || again.Processes != 0 ||
+				string(again.Actions[0].Stdout.Bytes) != "log-line" {
+				t.Fatalf("second lookup: %+v: %v", again, err)
+			}
+		})
+	}
+}
+
+func TestLogWriteFailureDoesNotPublish(t *testing.T) {
+	ctx := context.Background()
+	h := newHabitat(t)
+	req := request(h.source, node("build", "printf artifact > result", out("result")))
+	// Block the log object shard directory so persisting logs must fail.
+	empty := cache.LogDigest([]byte(""))
+	shard := filepath.Join(h.store.Root(), "logs", string(empty[:2]))
+	if err := os.WriteFile(shard, []byte("blocked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.engine.Run(ctx, req)
+	if err == nil || run.Actions[0].Stage != string(runner.IndexPublish) {
+		t.Fatalf("log write failure: %+v: %v", run, err)
+	}
+	verifyStoreMissing(t, h.store, run.Actions[0].Key)
+	if err := os.Remove(shard); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := h.engine.Run(ctx, req)
+	if err != nil || retry.Processes != 1 {
+		t.Fatalf("retry: %+v: %v", retry, err)
+	}
+	warm, err := h.engine.Run(ctx, req)
+	if err != nil || warm.CacheHits != 1 {
+		t.Fatalf("warm after log repair: %+v: %v", warm, err)
 	}
 }

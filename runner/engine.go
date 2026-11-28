@@ -49,19 +49,19 @@ type Request struct {
 }
 
 type ActionReceipt struct {
-	ID           string          `json:"id"`
-	Status       string          `json:"status"`
-	Lookup       string          `json:"lookup,omitempty"`
-	LookupDetail string          `json:"lookup_detail,omitempty"`
-	Key          spec.ActionKey  `json:"key,omitempty"`
-	Tree         spec.TreeDigest `json:"tree,omitempty"`
-	Manifest     contract.Digest `json:"manifest,omitempty"`
-	Process      *ProcessResult  `json:"process,omitempty"`
-	Stdout       *cache.Log      `json:"cached_stdout,omitempty"`
-	Stderr       *cache.Log      `json:"cached_stderr,omitempty"`
-	Stage        string          `json:"stage,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	BlockedBy    []string        `json:"blocked_by,omitempty"`
+	ID           string             `json:"id"`
+	Status       string             `json:"status"`
+	Lookup       string             `json:"lookup,omitempty"`
+	LookupDetail string             `json:"lookup_detail,omitempty"`
+	Key          spec.ActionKey     `json:"key,omitempty"`
+	Tree         spec.TreeDigest    `json:"tree,omitempty"`
+	Manifest     contract.Digest    `json:"manifest,omitempty"`
+	Process      *ProcessResult     `json:"process,omitempty"`
+	Stdout       *cache.CapturedLog `json:"cached_stdout,omitempty"`
+	Stderr       *cache.CapturedLog `json:"cached_stderr,omitempty"`
+	Stage        string             `json:"stage,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	BlockedBy    []string           `json:"blocked_by,omitempty"`
 }
 
 const (

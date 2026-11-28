@@ -42,7 +42,7 @@ func Open(root string, maxBlob int64) (*Store, error) {
 		return nil, fmt.Errorf("store root must be a directory")
 	}
 	store := &Store{root: absolute, maxBlob: maxBlob}
-	for _, sub := range []string{"blobs", "trees", "manifests", "actions", "incoming", "locks", "leases", "guards"} {
+	for _, sub := range []string{"blobs", "trees", "manifests", "actions", "logs", "incoming", "locks", "leases", "guards"} {
 		if err := contract.EnsureDir(store.path(sub), 0700); err != nil {
 			return nil, err
 		}
@@ -117,6 +117,7 @@ const (
 	Blob     Kind = "blob"
 	Tree     Kind = "tree"
 	Manifest Kind = "manifest"
+	Log      Kind = "log"
 )
 
 type Ref struct {
@@ -126,7 +127,7 @@ type Ref struct {
 
 func (r Ref) Valid() bool {
 	switch r.Kind {
-	case Blob, Tree, Manifest:
+	case Blob, Tree, Manifest, Log:
 		return r.Digest.Valid()
 	default:
 		return false
@@ -158,7 +159,7 @@ func (tx *Tx) Objects(visit func(Object) error) error {
 	if err := tx.check(false); err != nil {
 		return err
 	}
-	for _, kind := range []Kind{Blob, Manifest, Tree} {
+	for _, kind := range []Kind{Blob, Manifest, Tree, Log} {
 		err := tx.shards(string(kind)+"s", func(digest contract.Digest, info fs.FileInfo) error {
 			return visit(Object{Ref: Ref{Kind: kind, Digest: digest}, Bytes: info.Size(), Modified: info.ModTime()})
 		})

@@ -176,7 +176,7 @@ func (e Engine) execute(ctx context.Context, receipt *ActionReceipt, bound spec.
 			return stageError{"sandbox-cleanup", err}
 		}
 		record := cache.CacheRecord{
-			Version: contract.Version, Key: receipt.Key, Action: bound, Manifest: ref.Digest,
+			Version: cache.RecordV2, Key: receipt.Key, Action: bound, Manifest: ref.Digest,
 			CreatedNS: e.now().UnixNano(), Stdout: process.Stdout, Stderr: process.Stderr,
 		}
 		if err := e.at(ctx, IndexPublish, receipt.ID, receipt.Key); err != nil {

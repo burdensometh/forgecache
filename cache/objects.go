@@ -119,6 +119,12 @@ func (tx *Tx) Links(ref Ref) ([]Link, error) {
 			}
 		}
 		return links, nil
+	case Log:
+		// A log object has no children; loading it verifies its content address.
+		if _, err := tx.loadObject(ref, LogDigest); err != nil {
+			return nil, err
+		}
+		return nil, nil
 	default:
 		return nil, contract.Corrupt("invalid parent reference: %s", ref)
 	}

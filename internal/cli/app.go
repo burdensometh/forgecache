@@ -22,6 +22,7 @@ Commands:
   snapshot  Import a v1 input tree, optionally attaching a pin
   inspect   Read and verify an action, tree or manifest
   restore   Materialize a cached action or an input tree
+  migrate   Upgrade validated v1 action records to the v2 index
   pin       Retain one or more tree or manifest roots until expiry
   unpin     Remove a durable pin
   leases    List durable and execution leases
@@ -46,6 +47,7 @@ var commands = map[string]handler{
 	"snapshot": runSnapshot,
 	"inspect":  runInspect,
 	"restore":  runRestore,
+	"migrate":  runMigrate,
 	"pin":      runPin,
 	"unpin":    runUnpin,
 	"leases":   runLeases,

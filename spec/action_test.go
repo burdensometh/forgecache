@@ -41,14 +41,29 @@ func TestActionCanonicalOrderAndRead(t *testing.T) {
 	if _, err := DecodeV1(append(encoded, '\n')); err == nil {
 		t.Fatal("v1 storage decoder accepted noncanonical JSON")
 	}
-	original, err := a.Key()
+	original, err := a.KeyV1()
 	if err != nil {
 		t.Fatal(err)
 	}
+	upgraded, err := a.KeyV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original == upgraded {
+		t.Fatalf("v1 and v2 algorithms must be distinctly identified: %q", original)
+	}
+	equivalent, err := b.KeyV2()
+	if err != nil || equivalent != upgraded {
+		t.Fatalf("equivalent actions share the v2 key: %q %q %v", upgraded, equivalent, err)
+	}
 	b.Command[1], b.Command[2] = b.Command[2], b.Command[1]
-	reordered, err := b.Key()
+	reordered, err := b.KeyV1()
 	if err != nil || original == reordered {
 		t.Fatalf("argv reorder: %q %q %v", original, reordered, err)
+	}
+	reorderedV2, err := b.KeyV2()
+	if err != nil || upgraded == reorderedV2 {
+		t.Fatalf("v2 argv reorder: %q %q %v", upgraded, reorderedV2, err)
 	}
 }
 

@@ -1,4 +1,6 @@
-// Package cache implements the v1 object store and action index.
+// Package cache implements the v1 object store and both action index
+// generations: the historical v1 index, kept readable for old tools, and
+// the current v2 index.
 package cache
 
 import (
@@ -42,7 +44,7 @@ func Open(root string, maxBlob int64) (*Store, error) {
 		return nil, fmt.Errorf("store root must be a directory")
 	}
 	store := &Store{root: absolute, maxBlob: maxBlob}
-	for _, sub := range []string{"blobs", "trees", "manifests", "actions", "incoming", "locks", "leases", "guards"} {
+	for _, sub := range []string{"blobs", "trees", "manifests", "actions", "actions2", "incoming", "locks", "leases", "guards"} {
 		if err := contract.EnsureDir(store.path(sub), 0700); err != nil {
 			return nil, err
 		}

@@ -69,7 +69,13 @@ type BoundAction struct {
 	Dependencies []Dependency        `json:"dependencies"`
 }
 
-const actionDomain = "forgecache/action/v1"
+// The action key algorithms are explicitly identified by their domain
+// strings. Both hash the same canonical bound action JSON: the action
+// semantics are identical, only the key algorithm version differs.
+const (
+	actionDomainV1 = "forgecache/action/v1"
+	actionDomainV2 = "forgecache/action/v2"
+)
 
 func Bind(action ActionSpec, toolchain string, tree TreeDigest, deps []Dependency) (BoundAction, error) {
 	if err := action.Validate(); err != nil {
@@ -212,12 +218,24 @@ func DecodeV1(data []byte) (BoundAction, error) {
 	return action, nil
 }
 
-func (a BoundAction) Key() (ActionKey, error) {
+// KeyV1 is the historical action identity used by the v1 index generation.
+func (a BoundAction) KeyV1() (ActionKey, error) {
+	return a.key(actionDomainV1)
+}
+
+// KeyV2 is the current action identity used by the v2 index generation.
+// An action's v1 and v2 keys are deterministic functions of the same
+// canonical bytes, so every v1 record has exactly one equivalent v2 key.
+func (a BoundAction) KeyV2() (ActionKey, error) {
+	return a.key(actionDomainV2)
+}
+
+func (a BoundAction) key(domain string) (ActionKey, error) {
 	data, err := a.Encode()
 	if err != nil {
 		return "", err
 	}
-	return contract.DomainSum(actionDomain, data), nil
+	return contract.DomainSum(domain, data), nil
 }
 
 func (a BoundAction) Timeout() time.Duration {

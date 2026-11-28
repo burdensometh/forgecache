@@ -19,10 +19,11 @@ type Policy struct {
 }
 
 type Deletion struct {
-	Kind   string `json:"kind"`
-	ID     string `json:"id"`
-	Reason string `json:"reason"`
-	Bytes  int64  `json:"bytes,omitempty"`
+	Kind       string `json:"kind"`
+	ID         string `json:"id"`
+	Reason     string `json:"reason"`
+	Bytes      int64  `json:"bytes,omitempty"`
+	Generation int    `json:"generation,omitempty"`
 }
 
 type Totals struct {
@@ -51,6 +52,7 @@ type Report struct {
 type candidate struct {
 	deletion Deletion
 	key      spec.ActionKey
+	v2       bool
 	object   cache.Ref
 	lease    LeaseStatus
 }
@@ -116,35 +118,44 @@ func discover(tx *cache.Tx, now time.Time, policy Policy, total *Totals) ([]cand
 		mergeReachable(reachable, refs)
 	}
 
-	var actions []actionRoot
-	err = tx.Actions(func(entry cache.IndexEntry) error {
-		total.Actions++
-		reason, refs, err := inspectAction(tx, entry, markers, now, policy)
+	// Both index generations root their closures. The capacity policy is
+	// applied per generation so the historical v1 index and the current v2
+	// index each keep their own newest records.
+	for _, v2 := range []bool{false, true} {
+		scan := tx.Actions
+		if v2 {
+			scan = tx.ActionsV2
+		}
+		var actions []actionRoot
+		err = scan(func(entry cache.IndexEntry) error {
+			total.Actions++
+			reason, refs, err := inspectAction(tx, entry, markers, now, policy)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				plan = append(plan, evict(entry, reason, v2))
+			} else {
+				actions = append(actions, actionRoot{item: entry, reach: refs})
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if reason != "" {
-			plan = append(plan, evict(entry, reason))
-		} else {
-			actions = append(actions, actionRoot{item: entry, reach: refs})
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(actions, func(i, j int) bool {
-		left, right := actions[i].item, actions[j].item
-		if left.Record.CreatedNS != right.Record.CreatedNS {
-			return left.Record.CreatedNS > right.Record.CreatedNS
-		}
-		return left.Key < right.Key
-	})
-	for i, action := range actions {
-		if policy.MaxActions >= 0 && i >= policy.MaxActions {
-			plan = append(plan, evict(action.item, "action-capacity"))
-		} else {
-			mergeReachable(reachable, action.reach)
+		sort.Slice(actions, func(i, j int) bool {
+			left, right := actions[i].item, actions[j].item
+			if left.Record.CreatedNS != right.Record.CreatedNS {
+				return left.Record.CreatedNS > right.Record.CreatedNS
+			}
+			return left.Key < right.Key
+		})
+		for i, action := range actions {
+			if policy.MaxActions >= 0 && i >= policy.MaxActions {
+				plan = append(plan, evict(action.item, "action-capacity", v2))
+			} else {
+				mergeReachable(reachable, action.reach)
+			}
 		}
 	}
 	err = tx.Objects(func(object cache.Object) error {
@@ -203,10 +214,18 @@ func inspectAction(tx *cache.Tx, entry cache.IndexEntry, markers *closure, now t
 	return "", refs, nil
 }
 
-func evict(entry cache.IndexEntry, reason string) candidate {
+func evict(entry cache.IndexEntry, reason string, v2 bool) candidate {
+	generation := 1
+	if v2 {
+		generation = 2
+	}
 	return candidate{
-		key:      entry.Key,
-		deletion: Deletion{Kind: "action", ID: string(entry.Key), Reason: reason, Bytes: entry.Bytes},
+		key: entry.Key,
+		v2:  v2,
+		deletion: Deletion{
+			Kind: "action", ID: string(entry.Key), Reason: reason,
+			Bytes: entry.Bytes, Generation: generation,
+		},
 	}
 }
 
@@ -230,7 +249,11 @@ func (m Manager) sweep(ctx context.Context, tx *cache.Tx, plan []candidate, repo
 				err = tx.DeleteLease(item.lease.ID)
 			}
 		case "action":
-			err = tx.DeleteAction(item.key)
+			if item.v2 {
+				err = tx.DeleteActionV2(item.key)
+			} else {
+				err = tx.DeleteAction(item.key)
+			}
 		default:
 			err = tx.DeleteObject(item.object)
 		}

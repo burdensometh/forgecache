@@ -11,7 +11,6 @@ import (
 
 	"forgecache/cache"
 	"forgecache/inputs"
-	"forgecache/internal/contract"
 	"forgecache/outputs"
 	"forgecache/retention"
 	"forgecache/spec"
@@ -86,7 +85,7 @@ func BenchmarkParallelCacheRead(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			err := h.store.View(ctx, func(tx *cache.Tx) error {
-				record, err := tx.LoadAction(key)
+				record, err := tx.LoadActionV2(key)
 				if err != nil {
 					return err
 				}
@@ -129,12 +128,12 @@ func BenchmarkRetentionScan(b *testing.B) {
 			if err != nil {
 				return err
 			}
-			key, err := bound.Key()
+			key, err := bound.KeyV2()
 			if err != nil {
 				return err
 			}
-			err = tx.Publish(cache.CacheRecord{
-				Version: contract.Version, Key: key, Action: bound, Manifest: manifest.Digest, CreatedNS: now.UnixNano(),
+			err = tx.PublishV2(cache.CacheRecord{
+				Version: cache.IndexV2, Key: key, Action: bound, Manifest: manifest.Digest, CreatedNS: now.UnixNano(),
 				Stdout: cache.Log{Bytes: []byte{}}, Stderr: cache.Log{Bytes: []byte{}},
 			})
 			if err != nil {

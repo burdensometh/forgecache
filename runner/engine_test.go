@@ -76,11 +76,16 @@ func verifyStoreMissing(t *testing.T, store *cache.Store, key spec.ActionKey) {
 		t.Fatalf("bad action key %q", key)
 	}
 	err := store.View(context.Background(), func(tx *cache.Tx) error {
-		_, err := tx.LoadAction(key)
-		return err
+		if _, err := tx.LoadAction(key); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("v1 index for %s: expected absent, got %v", key, err)
+		}
+		if _, err := tx.LoadActionV2(key); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("v2 index for %s: expected absent, got %v", key, err)
+		}
+		return nil
 	})
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("index for %s: expected absent, got %v", key, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

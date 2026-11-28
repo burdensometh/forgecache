@@ -111,37 +111,43 @@ func auditLeases(tx *cache.Tx, now time.Time, markers *closure, owned *owners, r
 }
 
 func auditActions(tx *cache.Tx, markers *closure, owned *owners, report *AuditReport) error {
-	return tx.Actions(func(entry cache.IndexEntry) error {
-		report.Totals.Actions++
-		if entry.Err != nil {
-			if !cache.Repairable(entry.Err) {
-				return entry.Err
+	for _, scan := range []func(func(cache.IndexEntry) error) error{tx.Actions, tx.ActionsV2} {
+		err := scan(func(entry cache.IndexEntry) error {
+			report.Totals.Actions++
+			if entry.Err != nil {
+				if !cache.Repairable(entry.Err) {
+					return entry.Err
+				}
+				report.InvalidActions++
+				report.note("action", string(entry.Key), entry.Err)
+				owned.complete = false
+				return nil
 			}
-			report.InvalidActions++
-			report.note("action", string(entry.Key), entry.Err)
-			owned.complete = false
+			record := entry.Record
+			refs, err := markers.reach(record.Roots())
+			if err == nil {
+				produced, loadErr := tx.LoadManifest(record.Manifest)
+				err = loadErr
+				if err == nil && !produced.Matches(record.Action.Outputs) {
+					err = fmt.Errorf("manifest declarations differ from action")
+				}
+			}
+			if err != nil {
+				report.InvalidActions++
+				report.note("action", string(entry.Key), err)
+				refs = markers.knownReach(record.Roots())
+				owned.complete = false
+			} else {
+				report.ValidActions++
+			}
+			owned.add(Owner{Kind: "action", ID: string(entry.Key)}, refs)
 			return nil
-		}
-		record := entry.Record
-		refs, err := markers.reach(record.Roots())
-		if err == nil {
-			produced, loadErr := tx.LoadManifest(record.Manifest)
-			err = loadErr
-			if err == nil && !produced.Matches(record.Action.Outputs) {
-				err = fmt.Errorf("manifest declarations differ from action")
-			}
-		}
+		})
 		if err != nil {
-			report.InvalidActions++
-			report.note("action", string(entry.Key), err)
-			refs = markers.knownReach(record.Roots())
-			owned.complete = false
-		} else {
-			report.ValidActions++
+			return err
 		}
-		owned.add(Owner{Kind: "action", ID: string(entry.Key)}, refs)
-		return nil
-	})
+	}
+	return nil
 }
 
 func auditObjects(tx *cache.Tx, markers *closure, owned *owners, report *AuditReport) error {

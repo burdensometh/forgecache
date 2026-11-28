@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	"forgecache/cache"
@@ -80,7 +82,10 @@ func runInspect(a app, args []string) error {
 func (i *inspection) resolve(tx *cache.Tx) error {
 	switch i.Kind {
 	case "action":
-		record, err := tx.LoadAction(i.Digest)
+		record, err := tx.LoadActionV2(i.Digest)
+		if errors.Is(err, fs.ErrNotExist) {
+			record, err = tx.LoadAction(i.Digest)
+		}
 		if err != nil {
 			return err
 		}

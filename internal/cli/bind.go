@@ -43,6 +43,7 @@ type bindingReceipt struct {
 	Version int              `json:"version"`
 	ID      string           `json:"id"`
 	Key     spec.ActionKey   `json:"key"`
+	KeyV1   spec.ActionKey   `json:"key_v1"`
 	Lookup  string           `json:"lookup"`
 	Detail  string           `json:"detail,omitempty"`
 	Action  spec.BoundAction `json:"action"`
@@ -86,7 +87,11 @@ func runBind(a app, args []string) error {
 	if err != nil {
 		return err
 	}
-	key, err := bound.Key()
+	key, err := bound.KeyV2()
+	if err != nil {
+		return err
+	}
+	keyV1, err := bound.KeyV1()
 	if err != nil {
 		return err
 	}
@@ -94,7 +99,7 @@ func runBind(a app, args []string) error {
 	if err != nil {
 		return err
 	}
-	receipt := bindingReceipt{Version: contract.Version, ID: *id, Key: key, Action: bound}
+	receipt := bindingReceipt{Version: contract.Version, ID: *id, Key: key, KeyV1: keyV1, Action: bound}
 	err = store.View(a.ctx, func(tx *cache.Tx) error {
 		return receipt.resolve(tx)
 	})
@@ -113,20 +118,46 @@ func (r *bindingReceipt) resolve(tx *cache.Tx) error {
 			return fmt.Errorf("dependency %s: %w", dep.ID, err)
 		}
 	}
-	record, err := tx.LoadAction(r.Key)
-	if errors.Is(err, fs.ErrNotExist) {
-		r.Lookup = "miss"
-		return nil
+	// probe reports whether a record exists at the key and, when found, any
+	// problem that makes it unusable.
+	probe := func(load func(spec.ActionKey) (cache.CacheRecord, error), key spec.ActionKey) (bool, error) {
+		record, err := load(key)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err == nil {
+			_, err = tx.CheckResult(record, false)
+		}
+		if err != nil {
+			if cache.Repairable(err) {
+				return true, err
+			}
+			return false, err
+		}
+		return true, nil
 	}
-	if err == nil {
-		_, err = tx.CheckResult(record, false)
-	}
-	if cache.Repairable(err) {
-		r.Lookup, r.Detail = "invalid", err.Error()
-		return nil
-	}
-	if err == nil {
+	v2found, v2err := probe(tx.LoadActionV2, r.Key)
+	if v2found && v2err == nil {
 		r.Lookup = "present"
+		return nil
 	}
-	return err
+	if !v2found && v2err != nil {
+		return v2err
+	}
+	v1found, v1err := probe(tx.LoadAction, r.KeyV1)
+	if v1found && v1err == nil {
+		r.Lookup = "present-v1"
+		return nil
+	}
+	if !v1found && v1err != nil {
+		return v1err
+	}
+	r.Lookup = "miss"
+	for _, candidate := range []error{v2err, v1err} {
+		if candidate != nil {
+			r.Lookup, r.Detail = "invalid", candidate.Error()
+			break
+		}
+	}
+	return nil
 }
